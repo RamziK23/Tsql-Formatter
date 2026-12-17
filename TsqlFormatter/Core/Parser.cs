@@ -1436,11 +1436,11 @@ public sealed class Parser
         string? leadComment = leadComments.Count > 0
             ? string.Join(" ", leadComments.Select(CommentText.AsInline)) : null;
 
-        // Subquery as table source: (SELECT ...) AS alias
+        // Derived table: (SELECT ...) or (VALUES ...) followed by an alias.
         if (PeekIs(TokenType.LeftParen))
         {
             Advance(); // (
-            var sub = ParseSelectOrSet(null);
+            var sub = Peek().IsKeyword("VALUES") ? ParseValues() : ParseSelectOrSet(null);
             var closingComments = CollectStandaloneComments();
             Expect(TokenType.RightParen);
             Token? sqAlias = null;

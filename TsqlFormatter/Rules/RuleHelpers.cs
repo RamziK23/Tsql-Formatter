@@ -410,11 +410,42 @@ internal static class RuleHelpers
     private static string EmitIsNull(IsNullExprNode isn, FormatterEngine engine, int indent)
         => $"{EmitExpr(isn.Left, engine, indent)} is{(isn.IsNotNull ? " not" : "")} null";
 
+    private static string EmitDerivedValues(ValuesNode values, FormatterEngine engine, int indent)
+    {
+        var rows = values.Rows.Select(row => row.Select(v => EmitExpr(v, engine, indent + 1)).ToArray()).ToArray();
+        // Align short tuples by column. Multiline expressions keep their own layout.
+        var widths = new int[rows.Max(row => row.Length)];
+        if (rows.All(row => row.Length == widths.Length && row.All(v => !v.Contains('\n'))))
+            foreach (var row in rows)
+                for (int c = 0; c < row.Length - 1; c++)
+                    widths[c] = Math.Max(widths[c], row[c].Length);
+
+        var sb = new StringBuilder(Tabs(indent)).Append("values");
+        var prefix = Tabs(indent - 1) + "        (";
+        for (int r = 0; r < rows.Length; r++)
+        {
+            sb.Append('\n').Append(prefix);
+            var row = rows[r];
+            for (int c = 0; c < row.Length; c++)
+            {
+                sb.Append(row[c]);
+                if (c + 1 < row.Length)
+                    sb.Append(", ").Append(' ', Math.Max(0, widths[c] - row[c].Length));
+            }
+            sb.Append(')');
+            if (r + 1 < rows.Length) sb.Append(',');
+            if (values.RowComments[r] is string comment) AppendTrailing(sb, comment);
+        }
+        return sb.ToString();
+    }
+
     public static string EmitSubQuery(SubQueryNode sq, FormatterEngine engine, int indent)
     {
         // A comment on the same line as '(' stays on that line (trailing the open paren).
         var open = sq.OpenComment != null ? TrailingCommentSuffix(sq.OpenComment) : "";
-        var inner = engine.Format(sq.Select, indent + 1);
+        var inner = sq.Select is ValuesNode values
+            ? EmitDerivedValues(values, engine, indent + 1)
+            : engine.Format(sq.Select, indent + 1);
         // Comments written just before the ')' stay at the bottom of the subquery.
         var close = string.Concat(sq.CloseComments.Select(c => $"{Tabs(indent + 1)}{c}\n"));
         return $"({open}\n{inner}\n{close}{Tabs(indent)})";
@@ -690,7 +721,8 @@ internal static class RuleHelpers
         var withAlias = t.Alias != null ? $"{nameStr} as {t.Alias.Value}" : nameStr;
         // The column list a derived table declares after its alias stays on that line.
         if (withColumnAliases && t.ColumnAliases.Count > 0)
-            withAlias += $" ({string.Join(", ", t.ColumnAliases.Select(c => c.Value))})";
+            withAlias += (t.SubQuery?.Select is ValuesNode ? "" : " ") +
+                         $"({string.Join(", ", t.ColumnAliases.Select(c => c.Value))})";
         var withHint  = t.HintNolock != null ? $"{withAlias} with ({t.HintNolock})" : withAlias;
         // A comment written before the name keeps its place, in front of the table.
         if (t.LeadingComment != null) withHint = $"{t.LeadingComment} {withHint}";
@@ -714,6 +746,9 @@ internal static class RuleHelpers
     public static bool JoinLinksTo(JoinNode join, TableRefNode? previous)
     {
         if (previous == null) return true;
+        // Separate APPLY from a multiline VALUES block even when it uses its alias.
+        if (previous.SubQuery?.Select is ValuesNode &&
+            join.JoinType.EndsWith("APPLY", StringComparison.OrdinalIgnoreCase)) return false;
         var names = SourceNames(previous);
         if (names.Count == 0) return true;
 
