@@ -1076,6 +1076,16 @@ public static class TestCases
             Expected = "select\n\tfirst_value(w.decision_group)\n\t\tover (\n\t\t\tpartition by\n\t\t\t\tw.organization_id,\n\t\t\t\tnew_column\n\t\t\torder by\n\t\t\t\tdecision_group,\n\t\t\t\tnew_column\n\t\t) as updated_decision_group\nfrom #res as w",
         },
         new TestCase {
+            Rule = "window", Name = "RANGE continues after a line comment",
+            Input    = "select sum(x) over (order by y range between unbounded preceding -- note\nand current row) from t",
+            Expected = "select\n\tsum(x)\n\t\tover (\n\t\t\torder by\n\t\t\t\ty\n\t\t\trange between unbounded preceding\t\t-- note\n\t\t\tand current row\n\t\t)\nfrom t",
+        },
+        new TestCase {
+            Rule = "window", Name = "two tabs before a trailing ROWS comment",
+            Input    = "  select\n    i.employee_id,\n    i.start_at,\n    i.end_at,\n    max(end_at)\n      over (\n        partition by\n          employee_id\n        order by\n          start_at,\n          end_at\n        rows between unbounded preceding and 1 preceding    --все предыдущие строки того же employee_id\n      ) as previous_end\n  from intervals as i",
+            Expected = "select\n\ti.employee_id,\n\ti.start_at,\n\ti.end_at,\n\tmax(end_at)\n\t\tover (\n\t\t\tpartition by\n\t\t\t\temployee_id\n\t\t\torder by\n\t\t\t\tstart_at,\n\t\t\t\tend_at\n\t\t\trows between unbounded preceding and 1 preceding\t\t--все предыдущие строки того же employee_id\n\t\t) as previous_end\nfrom intervals as i",
+        },
+        new TestCase {
             Rule = "window", Name = "frame clause keeps its own line",
             Input    = "select first_value(g) over (partition by p order by p asc rows unbounded preceding) as f from t",
             Expected = "select\n\tfirst_value(g)\n\t\tover (\n\t\t\tpartition by\n\t\t\t\tp\n\t\t\torder by\n\t\t\t\tp asc\n\t\t\trows unbounded preceding\n\t\t) as f\nfrom t",
@@ -1492,7 +1502,7 @@ public static class TestCases
         new TestCase {
             Rule = "window", Name = "frame clause words lowercased",
             Input    = "select sum(a.total) OVER (\nPARTITION BY a.line -- разбиение\nORDER BY a.id\nROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW -- рамка\n) as running\nfrom t as a",
-            Expected = "select\n\tsum(a.total)\n\t\tover (\n\t\t\tpartition by\n\t\t\t\ta.line\t\t-- разбиение\n\t\t\torder by\n\t\t\t\ta.id\n\t\t\trows between unbounded preceding and current row -- рамка\n\t\t) as running\nfrom t as a",
+            Expected = "select\n\tsum(a.total)\n\t\tover (\n\t\t\tpartition by\n\t\t\t\ta.line\t\t-- разбиение\n\t\t\torder by\n\t\t\t\ta.id\n\t\t\trows between unbounded preceding and current row\t\t-- рамка\n\t\t) as running\nfrom t as a",
         },
 
         // ── comments that used to derail a procedure body ─────────────────────

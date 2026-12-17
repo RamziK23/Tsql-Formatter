@@ -366,10 +366,26 @@ internal static class RuleHelpers
         foreach (var c in w.LeadingComments) sb.Append($"\n{t2}{c}");
         AppendWindowList(sb, "partition by", w.PartitionBy, engine, t2, t3, indent + 3);
         AppendWindowList(sb, "order by",     w.OrderBy,     engine, t2, t3, indent + 3);
-        // The frame run also holds the whitespace before ')' — only emit it when there is a
-        // real clause (ROWS/RANGE …) in there.
-        if (w.Frame.Any(t => t.Type is not (TokenType.Whitespace or TokenType.Newline)))
-            sb.Append($"\n{t2}{EmitRawTokens(w.Frame.Select(LowerFrameWord))}");
+        // A line comment ends the current frame fragment. Keep any following SQL
+        // on a fresh line so it cannot become part of the comment.
+        var fragment = new List<Token>();
+        foreach (var token in w.Frame)
+        {
+            if (token.Type is TokenType.Whitespace or TokenType.Newline) continue;
+            if (token.Type != TokenType.LineComment)
+            {
+                fragment.Add(LowerFrameWord(token));
+                continue;
+            }
+
+            if (fragment.Count > 0) sb.Append($"\n{t2}{EmitRawTokens(fragment)}");
+            if (fragment.Count > 0 && fragment[^1].Line == token.Line)
+                AppendTrailing(sb, token.Value);
+            else
+                sb.Append($"\n{t2}{token.Value}");
+            fragment.Clear();
+        }
+        if (fragment.Count > 0) sb.Append($"\n{t2}{EmitRawTokens(fragment)}");
         sb.Append($"\n{t1})");
         return sb.ToString();
     }
