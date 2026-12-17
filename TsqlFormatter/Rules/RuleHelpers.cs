@@ -412,28 +412,13 @@ internal static class RuleHelpers
 
     private static string EmitDerivedValues(ValuesNode values, FormatterEngine engine, int indent)
     {
-        var rows = values.Rows.Select(row => row.Select(v => EmitExpr(v, engine, indent + 1)).ToArray()).ToArray();
-        // Align short tuples by column. Multiline expressions keep their own layout.
-        var widths = new int[rows.Max(row => row.Length)];
-        if (rows.All(row => row.Length == widths.Length && row.All(v => !v.Contains('\n'))))
-            foreach (var row in rows)
-                for (int c = 0; c < row.Length - 1; c++)
-                    widths[c] = Math.Max(widths[c], row[c].Length);
-
         var sb = new StringBuilder(Tabs(indent)).Append("values");
-        var prefix = Tabs(indent - 1) + "        (";
-        for (int r = 0; r < rows.Length; r++)
+        var prefix = Tabs(indent + 1);
+        for (int r = 0; r < values.Rows.Count; r++)
         {
-            sb.Append('\n').Append(prefix);
-            var row = rows[r];
-            for (int c = 0; c < row.Length; c++)
-            {
-                sb.Append(row[c]);
-                if (c + 1 < row.Length)
-                    sb.Append(", ").Append(' ', Math.Max(0, widths[c] - row[c].Length));
-            }
-            sb.Append(')');
-            if (r + 1 < rows.Length) sb.Append(',');
+            var cells = values.Rows[r].Select(v => EmitExpr(v, engine, indent + 1));
+            sb.Append('\n').Append(prefix).Append('(').AppendJoin(", ", cells).Append(')');
+            if (r + 1 < values.Rows.Count) sb.Append(',');
             if (values.RowComments[r] is string comment) AppendTrailing(sb, comment);
         }
         return sb.ToString();

@@ -14,12 +14,12 @@ public static class TestCases
         new TestCase {
             Rule = "values", Name = "derived VALUES with XML and chained CROSS APPLY",
             Input = "drop table if exists #lists\ncreate table #lists\n(\n    list  varchar(10),\n    value varchar(50)\n)\n\ninsert into #lists (list, value)\nselect l.list, ltrim(rtrim(x.i.value('.', 'varchar(50)')))\nfrom (values\n        ('2748', @param_2748),\n        ('fc',   @fc),\n        ('728',  @param_728),\n        ('5686', @param_5686),\n        ('tech', @rp_tech)\n     ) as l(list, txt)\n    cross apply (select cast('<i>' + replace(l.txt, ',', '</i><i>') + '</i>' as xml) as doc) as d\n    cross apply d.doc.nodes('/i') as x(i)",
-            Expected = "drop table if exists #lists\ncreate table #lists (\n\tlist varchar(10),\n\tvalue varchar(50)\n)\n\ninsert into #lists (\n\tlist,\n\tvalue\n)\nselect\n\tl.list,\n\tltrim(rtrim(x.i.value('.', 'varchar(50)')))\nfrom (\n\tvalues\n        ('2748', @param_2748),\n        ('fc',   @fc),\n        ('728',  @param_728),\n        ('5686', @param_5686),\n        ('tech', @rp_tech)\n) as l(list, txt)\n\n\tcross apply (\n\t\tselect\n\t\t\tcast('<i>' + replace(l.txt, ',', '</i><i>') + '</i>' as xml) as doc\n\t) as d\n\n\tcross apply d.doc.nodes('/i') as x (i)",
+            Expected = "drop table if exists #lists\ncreate table #lists (\n\tlist varchar(10),\n\tvalue varchar(50)\n)\n\ninsert into #lists (\n\tlist,\n\tvalue\n)\nselect\n\tl.list,\n\tltrim(rtrim(x.i.value('.', 'varchar(50)')))\nfrom (\n\tvalues\n\t\t('2748', @param_2748),\n\t\t('fc', @fc),\n\t\t('728', @param_728),\n\t\t('5686', @param_5686),\n\t\t('tech', @rp_tech)\n) as l(list, txt)\n\n\tcross apply (\n\t\tselect\n\t\t\tcast('<i>' + replace(l.txt, ',', '</i><i>') + '</i>' as xml) as doc\n\t) as d\n\n\tcross apply d.doc.nodes('/i') as x (i)",
         },
         new TestCase {
             Rule = "values", Name = "derived VALUES with expressions and no AS",
             Input = "SELECT v.n FROM (VALUES (1), (abs(-2))) v(n)",
-            Expected = "select\n\tv.n\nfrom (\n\tvalues\n        (1),\n        (abs(-2))\n) as v(n)",
+            Expected = "select\n\tv.n\nfrom (\n\tvalues\n\t\t(1),\n\t\t(abs(-2))\n) as v(n)",
         },
 
         // ── 1.1 keyword casing ────────────────────────────────────────────────
