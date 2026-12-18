@@ -377,6 +377,8 @@ public sealed class JoinNode : AstNode
 {
     public string JoinType { get; init; } = "INNER JOIN";
     public TableRefNode Table { get; init; } = null!;
+    /// <summary>Joins in the right operand, before this join's ON.</summary>
+    public List<JoinNode> NestedJoins { get; } = new();
     public List<AstNode> Conditions { get; } = new();
     /// <summary>Standalone comments that appeared on their own line(s) before this join.</summary>
     public List<string> LeadingComments { get; } = new();

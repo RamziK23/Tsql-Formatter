@@ -85,6 +85,26 @@ public static class TestCases
 
         // ── 2.2 join ───────────────────────────────────────────────────────────
         new TestCase {
+            Rule = "2.2.1", Name = "nested cross join leaves ON for parent",
+            Input    = "select * from a left join b cross join c on a.x=c.x",
+            Expected = "select\n\t*\nfrom a\n\tleft join b\n\t\tcross join c\n\t\ton a.x = c.x",
+        },
+        new TestCase {
+            Rule = "2.2.1", Name = "three levels then a sibling",
+            Input    = "select * from a left join b join c join d on c.id=d.id on b.id=c.id on a.id=b.id join e on e.id=b.id",
+            Expected = "select\n\t*\nfrom a\n\tleft join b\n\t\tinner join c\n\t\t\tinner join d\n\t\t\t\ton c.id = d.id\n\t\t\ton b.id = c.id\n\t\ton a.id = b.id\n\tinner join e\n\t\ton e.id = b.id",
+        },
+        new TestCase {
+            Rule = "2.2.1", Name = "outer condition retains inner aliases",
+            Input    = "select * from a left join b join c on c.k=b.k on b.id=a.id and c.k=b.k",
+            Expected = "select\n\t*\nfrom a\n\tleft join b\n\t\tinner join c\n\t\t\ton c.k = b.k\n\t\ton b.id = a.id\n\t\tand c.k = b.k",
+        },
+        new TestCase {
+            Rule = "2.2.1", Name = "nested JOIN with grouped outer conditions and comments",
+            Input    = "select *\nfrom [table] as t\n\tleft join crm.dbo.process_group as pg\n\tinner join crm.dbo.process_executor as pe\n\t\ton pe.group_id = pg.group_id\n\t\tand pe.process_id = pg.process_id\n\t\tand pe.role_id = pg.role_id\n\t\ton pg.process_id = t.process_id\n\t\tand (\n\t\t\t(pg.role_id = 1  --Инициация\n\t\t\t\tand t.peq = 1\n\t\t\t)\n\t\t\tor (\n\t\t\t\tpg.role_id = 4  --Менеджер по продажам\n\t\t\t\tand t.peq = 0\n\t\t\t)\n\t\t)",
+            Expected = "select\n\t*\nfrom [table] as t\n\tleft join crm.dbo.process_group as pg\n\t\tinner join crm.dbo.process_executor as pe\n\t\t\ton pe.group_id = pg.group_id\n\t\t\tand pe.process_id = pg.process_id\n\t\t\tand pe.role_id = pg.role_id\n\t\ton pg.process_id = t.process_id\n\t\tand (\n\t\t\t(\n\t\t\t\tpg.role_id = 1\t\t--Инициация\n\t\t\t\tand t.peq = 1\n\t\t\t)\n\t\t\tor (\n\t\t\t\tpg.role_id = 4\t\t--Менеджер по продажам\n\t\t\t\tand t.peq = 0\n\t\t\t)\n\t\t)",
+        },
+        new TestCase {
             Rule = "2.2", Name = "inner join, on first condition on same line",
             Input    = "select t.a, u.b from t inner join u on u.id = t.id and u.x = t.y",
             Expected = "select\n\tt.a,\n\tu.b\nfrom t\n\tinner join u\n\t\ton u.id = t.id\n\t\tand u.x = t.y",

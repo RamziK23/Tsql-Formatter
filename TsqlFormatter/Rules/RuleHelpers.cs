@@ -850,6 +850,7 @@ internal static class RuleHelpers
                 if (tr.FuncArgs != null) foreach (var a in tr.FuncArgs) CollectQualifiers(a, sink);
                 CollectQualifiers(tr.SubQuery, sink); return;
             case JoinNode jn:
+                foreach (var nested in jn.NestedJoins) CollectQualifiers(nested, sink);
                 foreach (var c in jn.Conditions) CollectQualifiers(c, sink);
                 return;
         }
@@ -959,6 +960,9 @@ internal static class RuleHelpers
         var joinLine = $"{join.JoinType.ToLowerInvariant()} {EmitTableRef(join.Table, engine, indent + 1)}";
         if (join.TrailingComment != null) joinLine = AppendTrailing(joinLine, join.TrailingComment);
         sb.Append($"\n{tabs}\t{joinLine}");
+
+        foreach (var nested in join.NestedJoins)
+            sb.Append(FormatJoin(nested, engine, indent + 1));
 
         if (join.Conditions.Count == 0) return sb.ToString();
 

@@ -1618,24 +1618,38 @@ public sealed class Parser
         var jt = System.Text.RegularExpressions.Regex.Replace(parts.ToString(), @"\bouter\s+join\b", "join");
         jt = System.Text.RegularExpressions.Regex.Replace(jt, @"\s+", " ").Trim();
         if (jt == "join") jt = "inner join";
-        parts.Clear(); parts.Append(jt);
         var table = ParseTableRef();
         // A comment on the join's line ("left join … as ug  --создал процесс") stays on that line.
         // It must not hide the ON that follows: looked at with a plain Peek, the join came out
         // condition-less and the rest of the statement fell apart.
         var trailing = TryTakeSameLineInlineComment();
-        var conditions = new List<AstNode>();
-        if (PeekPastComments().IsKeyword("ON"))
+        var join = new JoinNode { JoinType = jt, Table = table, TrailingComment = trailing };
+        // CROSS JOIN and APPLY have no ON. A following ON belongs to an enclosing join.
+        if (jt is "cross join" or "cross apply" or "outer apply") return join;
+
+        // A JOIN before our ON extends the right operand. Each nested join consumes
+        // its own ON before we resume parsing siblings or the enclosing condition.
+        while (true)
         {
-            var beforeOn = CollectStandaloneComments();
-            Advance(); // on
-            conditions.AddRange(ParseConditionList(isJoinOn: true));
-            // Comments between the join line and ON belong above the join's conditions.
-            if (beforeOn.Count > 0 && conditions.Count > 0 && conditions[0] is ConditionNode first)
-                first.LeadingComments.InsertRange(0, beforeOn);
+            int beforeComments = _pos;
+            var comments = CollectStandaloneComments();
+            if (IsJoinKeyword())
+            {
+                var nested = ParseJoin();
+                nested.LeadingComments.AddRange(comments);
+                join.NestedJoins.Add(nested);
+                continue;
+            }
+            if (Peek().IsKeyword("ON"))
+            {
+                Advance();
+                join.Conditions.AddRange(ParseConditionList(isJoinOn: true));
+                if (comments.Count > 0 && join.Conditions.Count > 0 && join.Conditions[0] is ConditionNode first)
+                    first.LeadingComments.InsertRange(0, comments);
+            }
+            else _pos = beforeComments;
+            return join;
         }
-        return new JoinNode { JoinType = parts.ToString(), Table = table, TrailingComment = trailing }
-            .Tap(n => n.Conditions.AddRange(conditions));
     }
 
     // ═══════════════════════════════════════════════════════════════════════════
