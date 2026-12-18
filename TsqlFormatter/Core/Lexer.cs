@@ -89,6 +89,8 @@ public sealed class Lexer
             return ReadOperator(TokenType.CompoundAssign, 2);
         if (c == '<' && Peek(1) == '>') return ReadOperator(TokenType.NotEquals, 2);
         if (c == '!' && Peek(1) == '=') return ReadOperator(TokenType.NotEquals, 2);
+        if (c == '!' && Peek(1) == '<') return ReadOperator(TokenType.GreaterOrEqual, 2);
+        if (c == '!' && Peek(1) == '>') return ReadOperator(TokenType.LessOrEqual, 2);
         if (c == '<' && Peek(1) == '=') return ReadOperator(TokenType.LessOrEqual, 2);
         if (c == '>' && Peek(1) == '=') return ReadOperator(TokenType.GreaterOrEqual, 2);
         return c switch
@@ -226,8 +228,8 @@ public sealed class Lexer
         {
             char c = _source[_pos];
             bool ok = char.IsDigit(c) || c == '.' || c == 'e' || c == 'E'
-                      // a minus is part of the number only as an exponent sign: 1e-5
-                      || (c == '-' && (prev == 'e' || prev == 'E'));
+                      // Exponent signs belong to the number, including the explicit plus in 1E+3.
+                      || (c is '+' or '-' && (prev == 'e' || prev == 'E') && char.IsDigit(Peek(1)));
             if (!ok) break;
             sb.Append(c);
             prev = c;

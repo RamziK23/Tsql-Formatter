@@ -102,7 +102,7 @@ public sealed class ControlFlowRule : IFormatterRule
             case SetNode st:
             {
                 var target = RuleHelpers.EmitExpr(st.Target, engine, indent);
-                var val    = RuleHelpers.EmitExpr(st.Value,  engine, indent);
+                var val    = RuleHelpers.EmitInitializer(st.Value, engine, indent, target);
                 return $"{tabs}set {target} {st.Op} {val}";
             }
             case ReturnNode ret:

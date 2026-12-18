@@ -120,7 +120,8 @@ internal static class RuleHelpers
                 && i + 1 < toks.Count && toks[i + 1].Type == TokenType.LeftParen
                 && !(i > 0 && (toks[i - 1].Type == TokenType.Dot || toks[i - 1].IsKeyword("ON")));
             string val = t.Type == TokenType.Keyword || isFunction ? t.Value.ToLowerInvariant() : t.Value;
-            if (t.Type == TokenType.StringLiteral) val = ReindentStringLiteral(val, indent);
+            if (t.Type == TokenType.StringLiteral && IsSqlArgument(toks, i))
+                val = ReindentStringLiteral(val, indent);
 
             if (i > 0)
             {
@@ -138,12 +139,22 @@ internal static class RuleHelpers
         return sb.ToString();
     }
 
-    private static string EmitLiteral(LiteralNode l, int indent = 0)
+    // Only the statement argument contains SQL. Subsequent parameters may be data.
+    private static bool IsSqlArgument(List<Token> tokens, int i)
+    {
+        if (i < 2) return false;
+        if (!tokens[0].IsKeyword("EXEC") && !tokens[0].IsKeyword("EXECUTE")) return false;
+        return (i == 2 && tokens[1].Type == TokenType.LeftParen)
+            || (tokens[i - 1].Value.Equals("sp_executesql", StringComparison.OrdinalIgnoreCase)
+                && !tokens.Take(i).Any(t => t.Type == TokenType.Comma));
+    }
+
+    private static string EmitLiteral(LiteralNode l, int indent, bool dynamicSql = false)
     {
         // Only keyword literals are case-normalized; a string's content is the author's, except
         // for the indentation of a multi-line one (rule `dynsql`).
         var text = l.Token.Type == TokenType.Keyword ? l.Token.Value.ToLowerInvariant() : l.Token.Value;
-        if (l.Token.Type == TokenType.StringLiteral) text = ReindentStringLiteral(text, indent);
+        if (dynamicSql && l.Token.Type == TokenType.StringLiteral) text = ReindentStringLiteral(text, indent);
         // A comment the author glued to a VALUE stays glued to it (rule `blockcmt`); the space
         // rule applies to comments that trail a clause, not a literal.
         return l.TrailingComment != null ? $"{text}{TrailingCommentSuffix(l.TrailingComment)}" : text;
@@ -295,10 +306,67 @@ internal static class RuleHelpers
         return c.TrailingComment != null ? $"{text}{TrailingCommentSuffix(c.TrailingComment)}" : text;
     }
 
-    private static string EmitBinary(BinaryExprNode b, FormatterEngine engine, int indent)
+    // Legacy SQL builders also use arbitrary variable names. Restrict that
+    // convention to concatenations with separate opening and closing lines.
+    private static bool IsMultilineBuilder(AstNode node)
     {
-        var left  = EmitExpr(b.Left,  engine, indent);
-        var right = EmitExpr(b.Right, engine, indent);
+        static string? LiteralText(AstNode value)
+        {
+            while (value is InlineCommentedNode commented) value = commented.Inner;
+            return value is LiteralNode l && l.Token.Type == TokenType.StringLiteral ? l.Token.Value : null;
+        }
+
+        if (node is not BinaryExprNode sum || sum.Op.Type != TokenType.Plus
+            || LiteralText(sum.Right) is not string last) return false;
+
+        var end = last[..^1].TrimEnd(' ', '\t');
+        if (!end.EndsWith("\n", StringComparison.Ordinal)) return false;
+
+        node = sum.Left;
+        while (node is BinaryExprNode part && part.Op.Type == TokenType.Plus)
+        {
+            if (StartsOnNewLine(part.Right)) return true;
+            node = part.Left;
+        }
+        return StartsOnNewLine(node);
+
+        static bool StartsOnNewLine(AstNode value)
+        {
+            if (LiteralText(value) is not string text) return false;
+            int start = text.IndexOf('\'') + 1;
+            return start < text.Length && text[start] is '\r' or '\n';
+        }
+    }
+
+    public static string EmitInitializer(AstNode node, FormatterEngine engine, int indent, string target)
+        => target.Equals("@sql", StringComparison.OrdinalIgnoreCase) || IsMultilineBuilder(node)
+            ? EmitSqlFragment(node, engine, indent)
+            : EmitExpr(node, engine, indent);
+
+    private static string EmitSqlFragment(AstNode node, FormatterEngine engine, int indent) =>
+        node switch
+        {
+            InlineCommentedNode c => $"{c.Before}{EmitSqlFragment(c.Inner, engine, indent)}{c.After}",
+            LiteralNode literal => EmitLiteral(literal, indent, dynamicSql: true),
+            BinaryExprNode sum when sum.Op.Type == TokenType.Plus => EmitBinary(sum, engine, indent, sqlFragments: true),
+            _ => EmitExpr(node, engine, indent)
+        };
+
+    private static string EmitBinary(BinaryExprNode b, FormatterEngine engine, int indent, bool sqlFragments = false)
+    {
+        var left = sqlFragments ? EmitSqlFragment(b.Left, engine, indent) : EmitExpr(b.Left, engine, indent);
+        var right = sqlFragments ? EmitSqlFragment(b.Right, engine, indent) : EmitExpr(b.Right, engine, indent);
+        return JoinBinary(b, left, right);
+    }
+
+    public static string EmitAssignment(BinaryExprNode assignment, FormatterEngine engine, int indent)
+    {
+        var target = EmitExpr(assignment.Left, engine, indent);
+        return JoinBinary(assignment, target, EmitInitializer(assignment.Right, engine, indent, target));
+    }
+
+    private static string JoinBinary(BinaryExprNode b, string left, string right)
+    {
         // Keyword operators (e.g. COLLATE) are lowercased like other keywords.
         var op = b.Op.Type == TokenType.Keyword ? b.Op.Value.ToLowerInvariant() : b.Op.Value;
         // A /* */ comment written in place of the space before the operator stays there.
@@ -692,7 +760,9 @@ internal static class RuleHelpers
             // closing paren back at the opening line's indent (7.4 / 2.14.1.3).
             var t0 = Tabs(indent);
             var t1 = Tabs(indent + 1);
-            var args = t.FuncArgs.Select(a => EmitExpr(a, engine, indent + 1)).ToList();
+            var args = t.FuncArgs.Select((a, i) => i == 1 && a is LiteralNode query
+                ? EmitLiteral(query, indent + 1, dynamicSql: true)
+                : EmitExpr(a, engine, indent + 1)).ToList();
             var sb = new System.Text.StringBuilder();
             sb.Append("openquery(\n");
             for (int i = 0; i < args.Count; i++)

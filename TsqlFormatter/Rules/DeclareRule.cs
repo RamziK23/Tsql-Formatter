@@ -41,7 +41,7 @@ public sealed class DeclareRule : IFormatterRule
             }
             var dataType = RuleHelpers.EmitTypeTokens(v.DataType);
             var init     = v.Initializer != null
-                ? $" = {RuleHelpers.EmitExpr(v.Initializer, engine, indent + 1)}"
+                ? $" = {RuleHelpers.EmitInitializer(v.Initializer, engine, indent + 1, v.Variable.Value)}"
                 : "";
             sb.Append($"{lead}{v.Variable.Value} {dataType}{init}");
             if (i < d.Variables.Count - 1) sb.Append(",");

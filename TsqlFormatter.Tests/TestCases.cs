@@ -12,6 +12,62 @@ public static class TestCases
     public static List<TestCase> All() => new List<TestCase>
     {
         new TestCase {
+            Rule = "nstring", Name = "concatenating data with leading line breaks preserves spaces",
+            Input = "select @msg=N'\n  a'+@p+N'\n  b'",
+            Expected = "select @msg = N'\n  a' + @p + N'\n  b'",
+        },
+        new TestCase {
+            Rule = "inexpr", Name = "arithmetic and bitwise operators do not split IN items",
+            Input = "select * from t where id in (1+2,3*4,2&3,4/2,5%2,6|1,7^3)",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tid in (1 + 2, 3 * 4, 2 & 3, 4 / 2, 5 % 2, 6 | 1, 7 ^ 3)",
+        },
+        new TestCase {
+            Rule = "inexpr", Name = "UPDATE retains the original predicate",
+            Input = "update t set state=1 where id in (1+2,5)",
+            Expected = "update t\nset\n\tstate = 1\nwhere\n\tid in (1 + 2, 5)",
+        },
+        new TestCase {
+            Rule = "inexpr", Name = "DELETE with NOT IN and subtraction",
+            Input = "delete from t where id not in (@a-1,@b)",
+            Expected = "delete from t\nwhere\n\tid not in (@a - 1, @b)",
+        },
+        new TestCase {
+            Rule = "inexpr", Name = "parentheses, function arguments and unary minus",
+            Input = "select * from t where x in (coalesce(@a,0)+2,-1,(1+2)*3)",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx in (coalesce(@a, 0) + 2, -1, (1 + 2) * 3)",
+        },
+        new TestCase {
+            Rule = "inexpr", Name = "comment attached to an IN expression",
+            Input = "select * from t where x in (a+b, -- note\n @id-1)",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx in (\n\t\ta + b,\t\t-- note\n\t\t@id - 1\n\t)",
+        },
+        new TestCase {
+            Rule = "nstring", Name = "data preserves spaces and tabs inside quotes",
+            Input = "select N'line1\n    line2\n\t line3' as msg",
+            Expected = "select\n\tN'line1\n    line2\n\t line3' as msg",
+        },
+        new TestCase {
+            Rule = "nstring", Name = "DATALENGTH receives unchanged text",
+            Input = "select DATALENGTH(N'a\n    b')",
+            Expected = "select\n\tdatalength(\n\t\tN'a\n    b'\n\t)",
+        },
+        new TestCase {
+            Rule = "nstring", Name = "variable assignment preserves a multiline message",
+            Input = "select @msg=N'Hello\n    world' + @suffix",
+            Expected = "select @msg = N'Hello\n    world' + @suffix",
+        },
+        new TestCase {
+            Rule = "number", Name = "signed exponents and ordinary addition",
+            Input = "select 1E+3+2,1.2e+04,1e-5",
+            Expected = "select\n\t1E+3 + 2,\n\t1.2e+04,\n\t1e-5",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "preserve T-SQL comparison operators",
+            Input = "select * from t where x!<3 and y!>5 and z!=0",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx !< 3\n\tand y !> 5\n\tand z != 0",
+        },
+
+        new TestCase {
             Rule = "values", Name = "derived VALUES with XML and chained CROSS APPLY",
             Input = "drop table if exists #lists\ncreate table #lists\n(\n    list  varchar(10),\n    value varchar(50)\n)\n\ninsert into #lists (list, value)\nselect l.list, ltrim(rtrim(x.i.value('.', 'varchar(50)')))\nfrom (values\n        ('2748', @param_2748),\n        ('fc',   @fc),\n        ('728',  @param_728),\n        ('5686', @param_5686),\n        ('tech', @rp_tech)\n     ) as l(list, txt)\n    cross apply (select cast('<i>' + replace(l.txt, ',', '</i><i>') + '</i>' as xml) as doc) as d\n    cross apply d.doc.nodes('/i') as x(i)",
             Expected = "drop table if exists #lists\ncreate table #lists (\n\tlist varchar(10),\n\tvalue varchar(50)\n)\n\ninsert into #lists (\n\tlist,\n\tvalue\n)\nselect\n\tl.list,\n\tltrim(rtrim(x.i.value('.', 'varchar(50)')))\nfrom (\n\tvalues\n\t\t('2748', @param_2748),\n\t\t('fc', @fc),\n\t\t('728', @param_728),\n\t\t('5686', @param_5686),\n\t\t('tech', @rp_tech)\n) as l(list, txt)\n\n\tcross apply (\n\t\tselect\n\t\t\tcast('<i>' + replace(l.txt, ',', '</i><i>') + '</i>' as xml) as doc\n\t) as d\n\n\tcross apply d.doc.nodes('/i') as x (i)",

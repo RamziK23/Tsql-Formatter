@@ -1819,7 +1819,6 @@ public sealed class Parser
             var op = Peek();
             if (op.Type is not (TokenType.Plus or TokenType.Minus or TokenType.BitwiseOp))
             { Rewind(beforeComments, parked); break; }
-            // Don't consume Minus that could start a negative number literal in a list context
             Advance();
             var right = ParseMultiplicative();
             left = new BinaryExprNode { Left = left, Op = op, Right = right, OpLeadingComment = comment };
@@ -2095,6 +2094,7 @@ public sealed class Parser
     private List<AstNode> ParseInList()
     {
         var list = new List<AstNode>();
+        bool needsComma = false;
         string? pendingLead = null;   // /* */ comment(s) seen before the next value
         while (!IsAtEnd())
         {
@@ -2105,6 +2105,7 @@ public sealed class Parser
             if (t == TokenType.RightParen) break;
             if (t == TokenType.Comma)
             {
+                needsComma = false;
                 _pos++;
                 // A /* */ comment written after the comma and CLOSING its line annotates the value
                 // just listed — it stays on that value's line. One with the next value still
@@ -2122,8 +2123,11 @@ public sealed class Parser
             // A -- line comment between values attaches to the preceding value (breaks the list).
             if (t == TokenType.LineComment) { PromoteLastToCommented(list, _tokens[_pos++].Value); continue; }
 
-            // Parse a value.
-            var val = ParsePrimary();
+            // Only a real comma starts another item. Never turn an unsupported
+            // continuation of an expression into an extra value.
+            if (needsComma) throw new ParseException("Expected a comma between IN expressions.");
+            var val = ParseAdditive();
+            needsComma = true;
             // ParsePrimary may have captured a same-line -- comment on the value itself.
             var lineComment = TakeLineCommentFrom(val);
 

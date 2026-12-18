@@ -46,7 +46,9 @@ public sealed class SelectRule : IFormatterRule
         for (int i = 0; i < sel.Columns.Count; i++)
         {
             var col     = sel.Columns[i];
-            var colStr  = RuleHelpers.EmitExpr(col.Expression, engine, indent + 1);
+            var colStr = col.Expression is BinaryExprNode assignment && IsAssignmentToVariable(assignment)
+                ? RuleHelpers.EmitAssignment(assignment, engine, indent + 1)
+                : RuleHelpers.EmitExpr(col.Expression, engine, indent + 1);
             // Comments written around the AS keep their place, a space on either side.
             var preAs   = col.PreAliasComment  != null ? $" {col.PreAliasComment}"  : "";
             var postAs  = col.PostAliasComment != null ? $" {col.PostAliasComment}" : "";
