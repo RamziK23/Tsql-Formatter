@@ -902,7 +902,7 @@ public sealed class Parser
             columnsComment = TryTakeSameLineComment();
 
         AstNode? source = null;
-        if (Peek().IsKeyword("VALUES"))
+        if (PeekPastComments().IsKeyword("VALUES"))
         {
             source = ParseValues();
         }
@@ -924,10 +924,15 @@ public sealed class Parser
 
     private ValuesNode ParseValues()
     {
-        Advance(); // VALUES
         var valuesNode = new ValuesNode();
+        valuesNode.HeaderComments.AddRange(CollectStandaloneComments());
+        Expect(TokenType.Keyword, "VALUES");
         while (true)
         {
+            bool gap = CountNewlinesBackFromCurrent() > 1;
+            var comments = CollectStandaloneComments();
+            if (gap && comments.Count > 0) comments.Insert(0, "");
+            valuesNode.BeforeRows.Add(comments);
             Expect(TokenType.LeftParen);
             var row = new List<AstNode>();
             while (!IsAtEnd() && !PeekIs(TokenType.RightParen))
@@ -938,9 +943,10 @@ public sealed class Parser
             Expect(TokenType.RightParen);
             valuesNode.Rows.Add(row);
             // A comment annotating the row stays with the row; the comma is emitted before it.
-            bool more = PeekIs(TokenType.Comma);
-            if (more) Advance();
-            valuesNode.RowComments.Add(TryTakeSameLineInlineComment());
+            var trailing = TryTakeSameLineInlineComment();
+            bool more = TryConsume(TokenType.Comma);
+            if (more) trailing ??= TryTakeSameLineInlineComment();
+            valuesNode.RowComments.Add(trailing);
             if (!more) break;
         }
         return valuesNode;
@@ -1358,7 +1364,14 @@ public sealed class Parser
                 Advance();              // consume =
             }
 
-            var expr = ParseExpression();
+            // Compound assignment belongs to SELECT's variable list only.
+            AstNode expr;
+            if (PeekIs(TokenType.Variable) && PeekAt(1).Type == TokenType.CompoundAssign)
+            {
+                var target = ParsePrimary();
+                expr = new BinaryExprNode { Left = target, Op = Advance(), Right = ParseExpression() };
+            }
+            else expr = ParseExpression();
             // A -- comment captured by the expression's root (a ColumnRef/Literal) belongs to
             // the whole column and must render AFTER the comma, not inside the expression — pull
             // it up to the column level so the comma never lands inside the comment (bug 5).
@@ -1440,7 +1453,10 @@ public sealed class Parser
         if (PeekIs(TokenType.LeftParen))
         {
             Advance(); // (
-            var sub = Peek().IsKeyword("VALUES") ? ParseValues() : ParseSelectOrSet(null);
+            var first = PeekPastComments();
+            if (!first.IsKeyword("SELECT") && !first.IsKeyword("VALUES"))
+                return ParseJoinedGroup(leadComment);
+            var sub = first.IsKeyword("VALUES") ? ParseValues() : ParseSelectOrSet(null);
             var closingComments = CollectStandaloneComments();
             Expect(TokenType.RightParen);
             Token? sqAlias = null;
@@ -1491,6 +1507,8 @@ public sealed class Parser
             ParseColumnDefs(jsonColumns);
         }
 
+        var systemTime = Peek().IsKeyword("FOR") && PeekAt(1).Value.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase)
+            ? ParseSystemTime() : null;
         Token? alias = null;
         if (Peek().IsKeyword("AS")) { Advance(); alias = Advance(); }
         else if (Peek().Type is TokenType.Identifier or TokenType.QuotedIdentifier
@@ -1533,9 +1551,75 @@ public sealed class Parser
             && nameParts[0].Value.Equals("openquery", System.StringComparison.OrdinalIgnoreCase)
             && funcArgs != null;
         return new TableRefNode { Alias = alias, FuncArgs = funcArgs, IsOpenQuery = isOpenQuery,
-                                 HintNolock = hint, LeadingComment = leadComment }
+                                 HintNolock = hint, LeadingComment = leadComment, SystemTime = systemTime }
             .Tap(n => { n.Name.AddRange(nameParts); n.ColumnAliases.AddRange(columnAliases);
                         n.JsonColumns = jsonColumns; n.Pivot = TryParsePivot(); });
+    }
+
+    // The opening parenthesis belongs to a joined table, not a subquery.
+    private TableRefNode ParseJoinedGroup(string? leadComment)
+    {
+        if (IsAtEnd() || PeekIs(TokenType.RightParen)) throw new ParseException("Empty table group.");
+        var group = new JoinedTableGroup { First = ParseTableRef() };
+        group.First.TrailingComment = TryTakeSameLineInlineComment();
+        while (true)
+        {
+            var comments = CollectStandaloneComments();
+            if (!IsJoinKeyword())
+            {
+                group.CloseComments.AddRange(comments);
+                break;
+            }
+            var join = ParseJoin();
+            join.LeadingComments.AddRange(comments);
+            group.Joins.Add(join);
+        }
+        Expect(TokenType.RightParen);
+        return new TableRefNode { Group = group, LeadingComment = leadComment };
+    }
+
+    // Temporal boundaries are datetime literals or variables. Consume the entire
+    // modifier before looking for a table alias, especially AS OF ... AS alias.
+    private string ParseSystemTime()
+    {
+        Advance(); // FOR
+        Advance(); // SYSTEM_TIME
+        string Boundary()
+        {
+            if (Peek().Type is not (TokenType.Variable or TokenType.StringLiteral))
+                throw new ParseException("Expected a time literal or variable.");
+            return Advance().Value;
+        }
+
+        string Range(string separator)
+        {
+            var start = Boundary();
+            if (!Peek().Value.Equals(separator, StringComparison.OrdinalIgnoreCase))
+                throw new ParseException("Missing temporal range separator.");
+            Advance();
+            return $"{start} {separator} {Boundary()}";
+        }
+
+        switch (Advance().Value.ToUpperInvariant())
+        {
+            case "ALL": return "all";
+            case "AS":
+                if (!Peek().Value.Equals("OF", StringComparison.OrdinalIgnoreCase))
+                    throw new ParseException("Expected AS OF.");
+                Advance();
+                return "as of " + Boundary();
+            case "FROM": return "from " + Range("to");
+            case "BETWEEN": return "between " + Range("and");
+            case "CONTAINED":
+                Expect(TokenType.Keyword, "IN");
+                Expect(TokenType.LeftParen);
+                var start = Boundary();
+                Expect(TokenType.Comma);
+                var end = Boundary();
+                Expect(TokenType.RightParen);
+                return $"contained in ({start}, {end})";
+            default: throw new ParseException("Unknown FOR SYSTEM_TIME clause.");
+        }
     }
 
     /// <summary>
@@ -1720,6 +1804,21 @@ public sealed class Parser
 
     private AstNode ParseExpression() => ParseComparison();
 
+    private LikeExprNode ParseLike(AstNode left, bool negated)
+    {
+        var pattern = ParseAdditive();
+        AstNode? escape = null;
+        string? comment = null;
+        if (Peek().Value.Equals("ESCAPE", StringComparison.OrdinalIgnoreCase))
+        {
+            comment = TakeLineCommentFrom(pattern);
+            Advance();
+            escape = ParseAdditive();
+        }
+        return new LikeExprNode { Left = left, Pattern = pattern, Negated = negated,
+                                  Escape = escape, BeforeEscape = comment };
+    }
+
     private AstNode ParseComparison()
     {
         // Prefix boolean NOT: "not exists (...)" and "not (condition group)" must each parse
@@ -1756,6 +1855,13 @@ public sealed class Parser
         {
             Advance(); bool notNull = false;
             if (Peek().IsKeyword("NOT")) { notNull = true; Advance(); }
+            if (Peek().IsKeyword("DISTINCT"))
+            {
+                Advance();
+                Expect(TokenType.Keyword, "FROM");
+                var comparison = new Token(TokenType.Keyword, notNull ? "is not distinct from" : "is distinct from");
+                return new BinaryExprNode { Left = left, Op = comparison, Right = ParseAdditive() };
+            }
             Expect(TokenType.Keyword, "NULL");
             return new IsNullExprNode { Left = left, IsNotNull = notNull };
         }
@@ -1766,13 +1872,13 @@ public sealed class Parser
                 if (PeekPastComments().IsKeyword("SELECT")) { var openC = TryTakeSameLineInlineComment(); var sub = ParseSelectOrSet(null); Expect(TokenType.RightParen); return new InExprNode { Left = left, Negated = true, SubQuery = new SubQueryNode { Select = sub, OpenComment = openC } }; }
                 var v = ParseInList(); Expect(TokenType.RightParen); return new InExprNode { Left = left, Negated = true }.Tap(n => n.Values.AddRange(v)); }
             // The NOT belongs to the operator — losing it inverts the condition.
-            if (next.IsKeyword("LIKE")) { Advance(); Advance(); return new LikeExprNode { Left = left, Pattern = ParseAdditive(), Negated = true }; }
+            if (next.IsKeyword("LIKE")) { Advance(); Advance(); return ParseLike(left, true); }
             if (next.IsKeyword("BETWEEN")) { Advance(); Advance(); var lo = ParseAdditive(); Expect(TokenType.Keyword, "AND"); var hi = ParseAdditive(); return new BetweenExprNode { Left = left, Low = lo, High = hi, Negated = true }; }
         }
         if (op.IsKeyword("IN"))     { Advance(); Expect(TokenType.LeftParen);
             if (PeekPastComments().IsKeyword("SELECT")) { var openC = TryTakeSameLineInlineComment(); var sub = ParseSelectOrSet(null); Expect(TokenType.RightParen); return new InExprNode { Left = left, SubQuery = new SubQueryNode { Select = sub, OpenComment = openC } }; }
             var v = ParseInList(); Expect(TokenType.RightParen); return new InExprNode { Left = left }.Tap(n => n.Values.AddRange(v)); }
-        if (op.IsKeyword("LIKE"))   { Advance(); return new LikeExprNode { Left = left, Pattern = ParseAdditive() }; }
+        if (op.IsKeyword("LIKE"))   { Advance(); return ParseLike(left, false); }
         if (op.IsKeyword("BETWEEN")){ Advance(); var lo = ParseAdditive(); Expect(TokenType.Keyword, "AND"); var hi = ParseAdditive(); return new BetweenExprNode { Left = left, Low = lo, High = hi }; }
         return left;
     }

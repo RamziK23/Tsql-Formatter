@@ -489,17 +489,34 @@ internal static class RuleHelpers
          + $"{EmitExpr(bt.Low, engine, indent)} and {EmitExpr(bt.High, engine, indent)}";
 
     private static string EmitLike(LikeExprNode lk, FormatterEngine engine, int indent)
-        => $"{EmitExpr(lk.Left, engine, indent)} {(lk.Negated ? "not like" : "like")} {EmitExpr(lk.Pattern, engine, indent)}";
+    {
+        var text = $"{EmitExpr(lk.Left, engine, indent)} {(lk.Negated ? "not like" : "like")} {EmitExpr(lk.Pattern, engine, indent)}";
+        if (lk.Escape == null) return text;
+        var gap = lk.BeforeEscape == null ? " " : TrailingCommentSuffix(lk.BeforeEscape) + "\n" + Tabs(indent + 1);
+        return $"{text}{gap}escape {EmitExpr(lk.Escape, engine, indent)}";
+    }
 
     private static string EmitIsNull(IsNullExprNode isn, FormatterEngine engine, int indent)
         => $"{EmitExpr(isn.Left, engine, indent)} is{(isn.IsNotNull ? " not" : "")} null";
 
+    public static void AppendRowComments(StringBuilder sb, ValuesNode values, int row, string prefix)
+    {
+        foreach (var comment in values.BeforeRows[row])
+        {
+            sb.Append('\n');
+            if (comment.Length > 0) sb.Append(prefix).Append(comment);
+        }
+    }
+
     private static string EmitDerivedValues(ValuesNode values, FormatterEngine engine, int indent)
     {
-        var sb = new StringBuilder(Tabs(indent)).Append("values");
+        var sb = new StringBuilder();
+        foreach (var comment in values.HeaderComments) sb.Append(Tabs(indent)).Append(comment).Append('\n');
+        sb.Append(Tabs(indent)).Append("values");
         var prefix = Tabs(indent + 1);
         for (int r = 0; r < values.Rows.Count; r++)
         {
+            AppendRowComments(sb, values, r, prefix);
             var cells = values.Rows[r].Select(v => EmitExpr(v, engine, indent + 1));
             sb.Append('\n').Append(prefix).Append('(').AppendJoin(", ", cells).Append(')');
             if (r + 1 < values.Rows.Count) sb.Append(',');
@@ -516,7 +533,8 @@ internal static class RuleHelpers
             ? EmitDerivedValues(values, engine, indent + 1)
             : engine.Format(sq.Select, indent + 1);
         // Comments written just before the ')' stay at the bottom of the subquery.
-        var close = string.Concat(sq.CloseComments.Select(c => $"{Tabs(indent + 1)}{c}\n"));
+        var closeIndent = Tabs(indent + (sq.Select is ValuesNode ? 2 : 1));
+        var close = string.Concat(sq.CloseComments.Select(c => $"{closeIndent}{c}\n"));
         return $"({open}\n{inner}\n{close}{Tabs(indent)})";
     }
 
@@ -745,7 +763,21 @@ internal static class RuleHelpers
                                       bool withColumnAliases = true)
     {
         string nameStr;
-        if (t.SubQuery != null)
+        if (t.Group is JoinedTableGroup group)
+        {
+            var inner = Tabs(indent + 1);
+            var sb = new StringBuilder("(\n").Append(inner).Append(EmitTableRef(group.First, engine, indent + 1));
+            if (group.First.TrailingComment is string note) AppendTrailing(sb, note);
+            var previous = group.First;
+            foreach (var join in group.Joins)
+            {
+                sb.Append(FormatJoin(join, engine, indent + 1, !JoinLinksTo(join, previous)));
+                previous = join.Table;
+            }
+            foreach (var comment in group.CloseComments) sb.Append('\n').Append(inner).Append(comment);
+            nameStr = sb.Append('\n').Append(Tabs(indent)).Append(')').ToString();
+        }
+        else if (t.SubQuery != null)
         {
             nameStr = EmitSubQuery(t.SubQuery, engine, indent);
         }
@@ -789,6 +821,7 @@ internal static class RuleHelpers
         // like a CREATE TABLE body; the alias follows the closing paren.
         if (t.JsonColumns != null)
             nameStr += $" with (\n{EmitColumnDefs(t.JsonColumns, indent)}{Tabs(indent)})";
+        if (t.SystemTime != null) nameStr += " for system_time " + t.SystemTime;
         var withAlias = t.Alias != null ? $"{nameStr} as {t.Alias.Value}" : nameStr;
         // The column list a derived table declares after its alias stays on that line.
         if (withColumnAliases && t.ColumnAliases.Count > 0)
@@ -841,6 +874,16 @@ internal static class RuleHelpers
     private static HashSet<string> SourceNames(TableRefNode t)
     {
         var names = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+        if (t.Group is JoinedTableGroup group)
+        {
+            names.UnionWith(SourceNames(group.First));
+            foreach (var join in group.Joins) AddJoinedNames(join);
+        }
+        void AddJoinedNames(JoinNode join)
+        {
+            names.UnionWith(SourceNames(join.Table));
+            foreach (var nested in join.NestedJoins) AddJoinedNames(nested);
+        }
         // A PIVOT closes with an alias of its own, and that is what the columns are qualified
         // with: "… pivot ( … ) as p … on d.id = p.id".
         if (t.Pivot?.Alias != null) names.Add(Unquote(t.Pivot.Alias.Value));
@@ -882,7 +925,7 @@ internal static class RuleHelpers
             case OrderByItemNode ob:    CollectQualifiers(ob.Expression, sink); return;
             case InValueGroupNode ivg:  foreach (var v in ivg.Values) CollectQualifiers(v, sink); return;
             case IsNullExprNode isn:    CollectQualifiers(isn.Left, sink); return;
-            case LikeExprNode lk:       CollectQualifiers(lk.Left, sink); CollectQualifiers(lk.Pattern, sink); return;
+            case LikeExprNode lk:       CollectQualifiers(lk.Left, sink); CollectQualifiers(lk.Pattern, sink); CollectQualifiers(lk.Escape, sink); return;
 
             case BetweenExprNode bt:
                 CollectQualifiers(bt.Left, sink); CollectQualifiers(bt.Low, sink);
@@ -917,6 +960,11 @@ internal static class RuleHelpers
 
             // A function-valued or derived table source: "cross apply dbo.f(a.id) as x".
             case TableRefNode tr:
+                if (tr.Group is JoinedTableGroup group)
+                {
+                    CollectQualifiers(group.First, sink);
+                    foreach (var join in group.Joins) CollectQualifiers(join, sink);
+                }
                 if (tr.FuncArgs != null) foreach (var a in tr.FuncArgs) CollectQualifiers(a, sink);
                 CollectQualifiers(tr.SubQuery, sink); return;
             case JoinNode jn:

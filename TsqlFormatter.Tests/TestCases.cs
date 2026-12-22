@@ -12,6 +12,157 @@ public static class TestCases
     public static List<TestCase> All() => new List<TestCase>
     {
         new TestCase {
+            Rule = "2.2.1", Name = "downstream join sees inner table",
+            Input    = "select * from a left join (b left join c on b.x=c.x) on a.id=b.id left join d on c.x=d.x",
+            Expected = "select\n\t*\nfrom a\n\tleft join (\n\t\tb\n\t\t\tleft join c\n\t\t\t\ton b.x = c.x\n\t)\n\t\ton a.id = b.id\n\tleft join d\n\t\ton c.x = d.x",
+        },
+        new TestCase {
+            Rule = "2.2.1", Name = "group respects join gaps",
+            Input    = "select * from a left join (b as b1 join c on c.k=b1.k join d on d.k=b1.k) on a.k=b1.k",
+            Expected = "select\n\t*\nfrom a\n\tleft join (\n\t\tb as b1\n\t\t\tinner join c\n\t\t\t\ton c.k = b1.k\n\n\t\t\tinner join d\n\t\t\t\ton d.k = b1.k\n\t)\n\t\ton a.k = b1.k",
+        },
+        new TestCase {
+            Rule = "2.2.1", Name = "nested joined table groups",
+            Input    = "select * from a left join (b join (c join d on c.x=d.x) on b.x=c.x) on a.x=b.x where a.y=1",
+            Expected = "select\n\t*\nfrom a\n\tleft join (\n\t\tb\n\t\t\tinner join (\n\t\t\t\tc\n\t\t\t\t\tinner join d\n\t\t\t\t\t\ton c.x = d.x\n\t\t\t)\n\t\t\t\ton b.x = c.x\n\t)\n\t\ton a.x = b.x\nwhere\n\ta.y = 1",
+        },
+        new TestCase {
+            Rule = "2.2.1", Name = "parenthesized inner join",
+            Input    = "select * from a left join (b join c on b.id=c.id) on a.id=b.id",
+            Expected = "select\n\t*\nfrom a\n\tleft join (\n\t\tb\n\t\t\tinner join c\n\t\t\t\ton b.id = c.id\n\t)\n\t\ton a.id = b.id",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "DISTINCT FROM in WHERE",
+            Input    = "select a,b from t where x is distinct from y",
+            Expected = "select\n\ta,\n\tb\nfrom t\nwhere\n\tx is distinct from y",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "ESCAPE followed by AND",
+            Input    = "select * from t where name like 'A!_%' escape '!' and id=1",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tname like 'A!_%' escape '!'\n\tand id = 1",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "ESCAPE following a line comment",
+            Input    = "select * from t where x like 'abc' --note\nescape '!' and y=3",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx like 'abc'\t\t--note\n\t\tescape '!'\n\tand y = 3",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "NOT DISTINCT FROM in ON",
+            Input    = "select * from a join b on a.x is not distinct from b.x where a.id=1",
+            Expected = "select\n\t*\nfrom a\n\tinner join b\n\t\ton a.x is not distinct from b.x\nwhere\n\ta.id = 1",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "NOT LIKE with a variable escape",
+            Input    = "select * from t where name not like @pattern escape @e and id=1",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tname not like @pattern escape @e\n\tand id = 1",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "comment after escape",
+            Input    = "select * from t where x like 'abc' escape '!' --note\nand y=0",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx like 'abc' escape '!'\t\t--note\n\tand y = 0",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "distinct and escape in same predicate",
+            Input    = "select * from t where a is not distinct from @p and b not like 'A!%' escape '!'",
+            Expected = "select\n\t*\nfrom t\nwhere\n\ta is not distinct from @p\n\tand b not like 'A!%' escape '!'",
+        },
+        new TestCase {
+            Rule = "2.4", Name = "distinct comparison with NULL",
+            Input    = "select * from t where a is not distinct from null and b is null",
+            Expected = "select\n\t*\nfrom t\nwhere\n\ta is not distinct from null\n\tand b is null",
+        },
+        new TestCase {
+            Rule = "compound", Name = "SELECT accumulation",
+            Input    = "select @x+=amount from t",
+            Expected = "select\n\t@x += amount\nfrom t",
+        },
+        new TestCase {
+            Rule = "compound", Name = "SELECT multiple assignments",
+            Input    = "select @total+=t.amount,@count+=1 from dbo.transactions as t where t.status=1",
+            Expected = "select\n\t@total += t.amount,\n\t@count += 1\nfrom dbo.transactions as t\nwhere\n\tt.status = 1",
+        },
+        new TestCase {
+            Rule = "compound", Name = "all eight operators",
+            Input    = "select @x+=1,@y-=2,@z*=3,@p/=4,@q%=5,@r&=6,@s|=7,@u^=8",
+            Expected = "select\n\t@x += 1,\n\t@y -= 2,\n\t@z *= 3,\n\t@p /= 4,\n\t@q %= 5,\n\t@r &= 6,\n\t@s |= 7,\n\t@u ^= 8",
+        },
+        new TestCase {
+            Rule = "compound", Name = "comma before trailing comment",
+            Input    = "select @x+=1 --note\n,@y-=2",
+            Expected = "select\n\t@x += 1,\t\t--note\n\t@y -= 2",
+        },
+        new TestCase {
+            Rule = "temporal", Name = "ALL with alias",
+            Input    = "select * from t for system_time all as h",
+            Expected = "select\n\t*\nfrom t for system_time all as h",
+        },
+        new TestCase {
+            Rule = "temporal", Name = "AS OF before alias",
+            Input    = "select id from dbo.t for system_time as of @d as t where t.id=1",
+            Expected = "select\n\tid\nfrom dbo.t for system_time as of @d as t\nwhere\n\tt.id = 1",
+        },
+        new TestCase {
+            Rule = "temporal", Name = "AS OF with outer join and WHERE",
+            Input    = "select * from a left join b for system_time as of @dt as h on h.id=a.id where a.x=2",
+            Expected = "select\n\t*\nfrom a\n\tleft join b for system_time as of @dt as h\n\t\ton h.id = a.id\nwhere\n\ta.x = 2",
+        },
+        new TestCase {
+            Rule = "temporal", Name = "BETWEEN with implicit alias",
+            Input    = "select * from t for system_time between @a and @b t where t.a=1",
+            Expected = "select\n\t*\nfrom t for system_time between @a and @b as t\nwhere\n\tt.a = 1",
+        },
+        new TestCase {
+            Rule = "temporal", Name = "CONTAINED IN inside JOIN",
+            Input    = "select * from a join b FOR SYSTEM_TIME CONTAINED IN (@a,@b) as u on a.id=u.id",
+            Expected = "select\n\t*\nfrom a\n\tinner join b for system_time contained in (@a, @b) as u\n\t\ton a.id = u.id",
+        },
+        new TestCase {
+            Rule = "temporal", Name = "FROM TO literals",
+            Input    = "select * from t for system_time from '2023-01-01' to '2024-01-01' as t",
+            Expected = "select\n\t*\nfrom t for system_time from '2023-01-01' to '2024-01-01' as t",
+        },
+        new TestCase {
+            Rule = "values", Name = "INSERT preserves groups and comments",
+            Input    = "insert into t(a) values\n--first\n(1), --a\n\n--next\n(2);",
+            Expected = "insert into t (\n\ta\n)\nvalues\n\t--first\n\t(1),\t\t--a\n\n\t--next\n\t(2);",
+        },
+        new TestCase {
+            Rule = "values", Name = "MERGE comment before first row",
+            Input    = "merge t using s on t.id=s.id when not matched then insert (id) values\n-- note\n(s.id);",
+            Expected = "merge t\nusing s\n\ton t.id = s.id\nwhen not matched\nthen insert (\n\tid\n)\nvalues\n\t-- note\n(\n\ts.id\n);",
+        },
+        new TestCase {
+            Rule = "values", Name = "comma on next line after comment",
+            Input    = "select * from (values (1) --one\n, (2)) v(n)",
+            Expected = "select\n\t*\nfrom (\n\tvalues\n\t\t(1),\t\t--one\n\t\t(2)\n) as v(n)",
+        },
+        new TestCase {
+            Rule = "values", Name = "comment between constructor rows",
+            Input    = "select * from (values (1),\n--note\n(2)) v(n)",
+            Expected = "select\n\t*\nfrom (\n\tvalues\n\t\t(1),\n\t\t--note\n\t\t(2)\n) as v(n)",
+        },
+        new TestCase {
+            Rule = "values", Name = "header comment inside INSERT",
+            Input    = "insert t(a)\n--header\nvalues (1)",
+            Expected = "insert into t (\n\ta\n)\n--header\nvalues\n\t(1)",
+        },
+        new TestCase {
+            Rule = "values", Name = "header comment inside derived table",
+            Input    = "select * from (\n--header\nvalues (1)) v(n)",
+            Expected = "select\n\t*\nfrom (\n\t--header\n\tvalues\n\t\t(1)\n) as v(n)",
+        },
+        new TestCase {
+            Rule = "values", Name = "standalone block comment",
+            Input    = "select * from (values (1),\n/*two*/\n(2)) as t(x)",
+            Expected = "select\n\t*\nfrom (\n\tvalues\n\t\t(1),\n\t\t/*two*/\n\t\t(2)\n) as t(x)",
+        },
+        new TestCase {
+            Rule = "values", Name = "standalone notes at all row boundaries",
+            Input    = "select * from (values\n--one\n(1),\n--two\n(2)\n--end\n) as t(id)",
+            Expected = "select\n\t*\nfrom (\n\tvalues\n\t\t--one\n\t\t(1),\n\t\t--two\n\t\t(2)\n\t\t--end\n) as t(id)",
+        },
+
+        new TestCase {
             Rule = "nstring", Name = "concatenating data with leading line breaks preserves spaces",
             Input = "select @msg=N'\n  a'+@p+N'\n  b'",
             Expected = "select @msg = N'\n  a' + @p + N'\n  b'",

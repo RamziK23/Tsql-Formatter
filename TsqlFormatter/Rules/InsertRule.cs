@@ -46,9 +46,11 @@ public sealed class InsertRule : IFormatterRule
 
         if (ins.Source is ValuesNode vn)
         {
+            foreach (var comment in vn.HeaderComments) sb.Append($"\n{tabs}{comment}");
             sb.Append($"\n{tabs}values");
             for (int r = 0; r < vn.Rows.Count; r++)
             {
+                RuleHelpers.AppendRowComments(sb, vn, r, tabs + "\t");
                 var vals = string.Join(", ", vn.Rows[r].Select(v => RuleHelpers.EmitExpr(v, engine, indent)));
                 sb.Append($"\n{tabs}\t({vals})");
                 if (r < vn.Rows.Count - 1) sb.Append(",");

@@ -190,6 +190,9 @@ public sealed class ValuesNode : AstNode
 {
     /// <summary>One list of expressions per VALUES row.</summary>
     public List<List<AstNode>> Rows { get; } = new();
+    /// <summary>Standalone comments before each row. An empty line preserves group spacing.</summary>
+    public List<List<string>> BeforeRows { get; } = new();
+    public List<string> HeaderComments { get; } = new();
     /// <summary>Trailing comment per row (same length as <see cref="Rows"/>, null where none).
     /// The row's comma is emitted before it.</summary>
     public List<string?> RowComments { get; } = new();
@@ -321,8 +324,17 @@ public sealed class SelectColumnNode : AstNode
 
 // ─── FROM / JOIN ─────────────────────────────────────────────────────────────
 
+public sealed class JoinedTableGroup
+{
+    public TableRefNode First { get; init; } = null!;
+    public List<JoinNode> Joins { get; } = new();
+    public List<string> CloseComments { get; } = new();
+}
+
 public sealed class TableRefNode : AstNode
 {
+    public JoinedTableGroup? Group { get; init; }
+    public string? SystemTime { get; init; }
     public List<Token> Name { get; } = new();
     public Token? Alias { get; init; }
     public string? HintNolock { get; init; }
@@ -470,6 +482,8 @@ public sealed class LikeExprNode : AstNode
 {
     public AstNode Left { get; init; } = null!;
     public AstNode Pattern { get; init; } = null!;
+    public AstNode? Escape { get; init; }
+    public string? BeforeEscape { get; init; }
     /// <summary>True for NOT LIKE. Dropping it would invert the condition.</summary>
     public bool Negated { get; init; }
 }

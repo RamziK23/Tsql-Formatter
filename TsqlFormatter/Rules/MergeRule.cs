@@ -165,7 +165,9 @@ public sealed class MergeRule : IFormatterRule
                 {
                     for (int r = 0; r < vn.Rows.Count; r++)
                     {
-                        sb.Append($"\n{tabs}values (");
+                        sb.Append($"\n{tabs}values");
+                        RuleHelpers.AppendRowComments(sb, vn, r, t1);
+                        sb.Append(vn.BeforeRows[r].Count == 0 ? " (" : $"\n{tabs}(");
                         for (int i = 0; i < vn.Rows[r].Count; i++)
                         {
                             var comma = i < vn.Rows[r].Count - 1 ? "," : "";
