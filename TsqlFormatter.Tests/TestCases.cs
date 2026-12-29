@@ -12,6 +12,161 @@ public static class TestCases
     public static List<TestCase> All() => new List<TestCase>
     {
         new TestCase {
+            Rule = "comment-structure", Name = "type length is not a CONVERT argument",
+            Input    = "select convert(varchar/*длина*/(10), 0) as s",
+            Expected = "select\n\tconvert(varchar/*длина*/(10), 0) as s",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "VALUES function call keeps its arity",
+            Input    = "select * from (values (1), (abs/*модуль*/(-2))) v(n)",
+            Expected = "select\n\t*\nfrom (\n\tvalues\n\t\t(1),\n\t\t(abs/*модуль*/(-2))\n) as v(n)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "qualified index target preserves case",
+            Input    = "CREATE NONCLUSTERED INDEX IX_a ON dbo./*схема*/ Sales (a, b) INCLUDE (c)",
+            Expected = "create nonclustered index IX_a on dbo. /*схема*/ Sales(a, b) include(c)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "comment inside LEFT JOIN",
+            Input    = "select * from a left /*опционально*/ join b on b.id=a.id",
+            Expected = "select\n\t*\nfrom a\n\tleft /*опционально*/ join b\n\t\ton b.id = a.id",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "comment inside CROSS APPLY",
+            Input    = "select * from a cross /*подбор*/ apply dbo.fn(a.id) as x",
+            Expected = "select\n\t*\nfrom a\n\tcross /*подбор*/ apply dbo.fn(a.id) as x",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "INSERT consumes INTO exactly once",
+            Input    = "insert /*лог*/ into t(a) values(1)",
+            Expected = "insert /*лог*/ into t (\n\ta\n)\nvalues\n\t(1)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "column comment follows the INSERT comma",
+            Input    = "insert into t(a /*код*/, b) values(1,2)",
+            Expected = "insert into t (\n\ta, /*код*/\n\tb\n)\nvalues\n\t(1, 2)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "comment before CONVERT type",
+            Input    = "select convert(/*тип*/ varchar(10), id) from t",
+            Expected = "select\n\tconvert( /*тип*/ varchar(10), id)\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "SET keeps its compound operator",
+            Input    = "set @x /*счётчик*/ += 1",
+            Expected = "set @x /*счётчик*/ += 1",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "TOP consumes WITH TIES after a line comment",
+            Input    = "select top (10) --лимит\nwith ties a from t order by a",
+            Expected = "select top (10) with ties\t\t--лимит\n\ta\nfrom t\norder by\n\ta",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "OVER belongs to its function",
+            Input    = "select row_number() /*нумерация*/ over (order by id) as rn from t",
+            Expected = "select\n\trow_number() /*нумерация*/\n\t\tover (\n\t\t\torder by\n\t\t\t\tid\n\t\t) as rn\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "COLLATE belongs to its expression",
+            Input    = "select name /*регистр*/ collate Latin1_General_Bin2 as x from t",
+            Expected = "select\n\tname /*регистр*/ collate Latin1_General_Bin2 as x\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "MERGE keeps ON and INSERT in the same statement",
+            Input    = "merge t using s on t.id /*id*/ = s.id when not matched then insert values(s.id);",
+            Expected = "merge t\nusing s\n\ton t.id /*id*/ = s.id\nwhen not matched\nthen insert\nvalues (\n\ts.id\n);",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "CREATE TABLE consumes comma after several comments",
+            Input    = "create table t(id int --id\n--name\n, name varchar(5))",
+            Expected = "create table t (\n\tid int,\t\t--id\n\t--name\n\tname varchar(5)\n)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "TRY_CONVERT keeps precision and scale",
+            Input    = "select try_convert(decimal /*Тип*/(10,2), 0) as s",
+            Expected = "select\n\ttry_convert(decimal /*Тип*/(10, 2), 0) as s",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "line comment between INNER and JOIN",
+            Input    = "select * from a inner --Key\njoin b on a.id=b.id",
+            Expected = "select\n\t*\nfrom a\n\tinner /*Key*/ join b\n\t\ton a.id = b.id",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "normalize OUTER without touching comment text",
+            Input    = "select * from a left /*Outer Join*/ outer join b on a.id=b.id",
+            Expected = "select\n\t*\nfrom a\n\tleft /*Outer Join*/ join b\n\t\ton a.id = b.id",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "line comment before assignment",
+            Input    = "set @x --Step\n= 2",
+            Expected = "set @x /*Step*/ = 2",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "comment after COLLATE",
+            Input    = "select name collate /*Order*/ Latin1_General_Bin2 as x from t",
+            Expected = "select\n\tname collate /*Order*/ Latin1_General_Bin2 as x\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "line comment before INSERT column comma",
+            Input    = "insert into t(a --ID\n, b) values(1,2)",
+            Expected = "insert into t (\n\ta,\t\t--ID\n\tb\n)\nvalues\n\t(1, 2)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "line comment before OVER",
+            Input    = "select sum(x) --Total\nover(order by id) as s from t",
+            Expected = "select\n\tsum(x)\t\t--Total\n\t\tover (\n\t\t\torder by\n\t\t\t\tid\n\t\t) as s\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "TOP percent with an intervening block",
+            Input    = "select top /*Limit*/ 10 percent with ties a from t order by a",
+            Expected = "select top /*Limit*/ 10 percent with ties\n\ta\nfrom t\norder by\n\ta",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "function name case and comment text",
+            Input    = "select dbo.MyFn/*Note*/(2) as x",
+            Expected = "select\n\tdbo.MyFn/*Note*/(2) as x",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "comments before a table variable column comma",
+            Input    = "declare @t table(id int --id\n--name\n, name varchar(5))",
+            Expected = "declare @t table (\n\tid int,\t\t--id\n\t--name\n\tname varchar(5)\n)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "TOP keeps multiple comments on the second pass",
+            Input    = "select top (10) --лимит\nwith /*Peers*/ ties a from t order by a",
+            Expected = "select top (10) with ties /*лимит*/ /*Peers*/\n\ta\nfrom t\norder by\n\ta",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "comment after ON does not turn the index target into a function",
+            Input    = "create index IX_a on --target\nSales (id)",
+            Expected = "create index IX_a on /*target*/ Sales(id)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "line comment between INSERT and INTO",
+            Input    = "insert --log\ninto t(a, b /*last*/) values(1,2)",
+            Expected = "insert /*log*/ into t (\n\ta,\n\tb /*last*/\n)\nvalues\n\t(1, 2)",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "line comment between COUNT and its arguments",
+            Input    = "select count --Note\n(*) as n from t",
+            Expected = "select\n\tcount /*Note*/(*) as n\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "nested joins keep their own ON conditions",
+            Input    = "select * from a left /*group*/ join (b inner --key\njoin c on b.x=c.x) on a.id=b.id",
+            Expected = "select\n\t*\nfrom a\n\tleft /*group*/ join (\n\t\tb\n\t\t\tinner /*key*/ join c\n\t\t\t\ton b.x = c.x\n\t)\n\t\ton a.id = b.id",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "CAST keeps AS and type size",
+            Input    = "select cast(x --original\nas decimal/*digits*/(8,2)) from t",
+            Expected = "select\n\tcast(x /*original*/ as decimal/*digits*/(8, 2))\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-structure", Name = "unsafe block delimiter leaves original JOIN intact",
+            Input    = "select * from a inner -- */\njoin b on a.id=b.id",
+            Expected = "select * from a inner -- */\njoin b on a.id=b.id",
+        },
+        new TestCase {
             Rule = "2.2.1", Name = "downstream join sees inner table",
             Input    = "select * from a left join (b left join c on b.x=c.x) on a.id=b.id left join d on c.x=d.x",
             Expected = "select\n\t*\nfrom a\n\tleft join (\n\t\tb\n\t\t\tleft join c\n\t\t\t\ton b.x = c.x\n\t)\n\t\ton a.id = b.id\n\tleft join d\n\t\ton c.x = d.x",

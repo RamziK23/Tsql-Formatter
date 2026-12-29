@@ -10,6 +10,8 @@ public sealed class Token
     public int Line { get; }
     public int Column { get; }
     public string? TrailingComment { get; set; }
+    // A comment within a raw expression or qualified name cannot split the token group.
+    internal bool IsInlineComment { get; init; }
 
     public Token(TokenType type, string value, int line = 0, int column = 0)
     {

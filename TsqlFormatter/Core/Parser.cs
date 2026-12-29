@@ -436,10 +436,8 @@ public sealed class Parser
     private AstNode ParseSet()
     {
         Advance(); // SET
-        var target = ParsePrimary();
-        string op = "=";
-        if (Peek().Type == TokenType.CompoundAssign) op = Advance().Value;
-        else if (PeekIs(TokenType.Equals)) Advance();
+        var target = TakeOperandComments(ParsePrimary());
+        string op = PeekIs(TokenType.CompoundAssign) ? Advance().Value : Expect(TokenType.Equals).Value;
         var val = ParseExpression();
         // The ';' the author wrote is the statement's own (rule `semi`); swallowing it silently
         // dropped it from the output.
@@ -691,11 +689,14 @@ public sealed class Parser
         if (PeekPastComments().IsKeyword("DISTINCT"))
         { leadingComments.AddRange(CollectStandaloneComments()); distinct = true; Advance(); }
         string? topExpr = null;
+        var topComments = new List<string>();
         if (PeekPastComments().IsKeyword("TOP"))
         {
             leadingComments.AddRange(CollectStandaloneComments());
             Advance();
             var tb = new System.Text.StringBuilder();
+            var beforeLimit = TakeInlineComments();
+            if (beforeLimit != null) tb.Append(beforeLimit).Append(' ');
             if (PeekIs(TokenType.LeftParen))
             {
                 Advance();
@@ -705,7 +706,13 @@ public sealed class Parser
                     var t = Peek();
                     if (t.Type == TokenType.LeftParen) depth++;
                     if (t.Type == TokenType.RightParen) { depth--; }
-                    tb.Append(t.Value);
+                    if (t.Type is TokenType.LineComment or TokenType.BlockComment)
+                    {
+                        if (tb[^1] != ' ') tb.Append(' ');
+                        tb.Append(CommentText.BeforeCode(t.Value));
+                        if (PeekAt(1).Type != TokenType.RightParen) tb.Append(' ');
+                    }
+                    else tb.Append(t.Value);
                     Advance();
                 }
             }
@@ -713,12 +720,24 @@ public sealed class Parser
             {
                 tb.Append(Advance().Value); // TOP n
             }
-            if (Peek().Value.Equals("PERCENT", System.StringComparison.OrdinalIgnoreCase)
-                && Peek().Type != TokenType.StringLiteral) { Advance(); tb.Append(" percent"); }
-            // WITH TIES — TIES may lex as an identifier, so match by value.
-            if (Peek().IsKeyword("WITH")
-                && PeekAt(1).Value.Equals("TIES", System.StringComparison.OrdinalIgnoreCase))
-            { Advance(); Advance(); tb.Append(" with ties"); }
+            var next = PeekPastComments();
+            if (next.Value.Equals("PERCENT", StringComparison.OrdinalIgnoreCase)
+                && next.Type != TokenType.StringLiteral)
+            {
+                topComments.AddRange(CollectStandaloneComments());
+                Advance();
+                tb.Append(" percent");
+            }
+            // Comments on the limit still belong to the SELECT header.
+            if (PeekPastComments().IsKeyword("WITH")
+                && PeekPastComments(1).Value.Equals("TIES", StringComparison.OrdinalIgnoreCase))
+            {
+                topComments.AddRange(CollectStandaloneComments());
+                Advance();
+                topComments.AddRange(CollectStandaloneComments());
+                Advance();
+                tb.Append(" with ties");
+            }
             topExpr = tb.ToString();
         }
         var node = new SelectStatementNode { IsDistinct = distinct, TopExpr = topExpr };
@@ -727,7 +746,12 @@ public sealed class Parser
         // A comment on the SELECT line annotates the statement, not the first column: it stays on
         // the select line instead of moving down onto the column's line. Columns always start on
         // their own line, so what followed the comment on that line moves down as usual.
-        node.HeaderComment = TryTakeSameLineInlineComment();
+        if (topExpr == null) node.HeaderComment = TryTakeSameLineInlineComment();
+        else
+        {
+            while (TryTakeSameLineInlineComment() is string comment) topComments.Add(comment);
+            node.HeaderComment = JoinTrailingComments(topComments);
+        }
         node.Columns.AddRange(ParseSelectColumns());
         // SELECT ... INTO #tbl / ##global / schema.table / [quoted]
         // A comment between the column list and INTO/FROM (a commented-out clause, typically)
@@ -864,7 +888,12 @@ public sealed class Parser
     private InsertNode ParseInsert()
     {
         Advance(); // INSERT
-        if (Peek().IsKeyword("INTO")) Advance(); // optional INTO
+        string? beforeInto = null;
+        if (PeekPastComments().IsKeyword("INTO"))
+        {
+            beforeInto = TakeInlineComments();
+            Advance();
+        }
 
         // INSERT target: parse the table name only. A following '(' is the column list,
         // never table-valued-function arguments — so suppress func-arg consumption.
@@ -872,17 +901,28 @@ public sealed class Parser
 
         // Optional column list: INSERT INTO t (col1, col2)
         var columns = new List<AstNode>();
+        var columnComments = new List<string?>();
         if (PeekIs(TokenType.LeftParen))
         {
             // Peek ahead: if first non-paren token is SELECT → this is not a column list
             int savedPos = _pos;
             Advance(); // (
-            if (!Peek().IsKeyword("SELECT"))
+            if (!PeekPastComments().IsKeyword("SELECT"))
             {
                 while (!IsAtEnd() && !PeekIs(TokenType.RightParen))
                 {
-                    columns.Add(ParsePrimary());
-                    if (PeekIs(TokenType.Comma)) Advance();
+                    var column = ParsePrimary();
+                    columns.Add(column);
+                    // The comma is printed before the comment, whichever side it was on.
+                    var comments = CollectStandaloneComments();
+                    if (TakeLineCommentFrom(column) is string line) comments.Insert(0, line);
+                    var more = TryConsume(TokenType.Comma);
+                    if (more)
+                    {
+                        while (TryTakeSameLineInlineComment() is string comment) comments.Add(comment);
+                    }
+                    columnComments.Add(JoinTrailingComments(comments));
+                    if (!more) break;
                 }
                 Expect(TokenType.RightParen);
             }
@@ -918,8 +958,8 @@ public sealed class Parser
             Expect(TokenType.RightParen);
         }
 
-        return new InsertNode { Table = table, Source = source, ColumnsComment = columnsComment }
-            .Tap(n => n.Columns.AddRange(columns));
+        return new InsertNode { BeforeInto = beforeInto, Table = table, Source = source, ColumnsComment = columnsComment }
+            .Tap(n => { n.Columns.AddRange(columns); n.ColumnComments.AddRange(columnComments); });
     }
 
     private ValuesNode ParseValues()
@@ -937,8 +977,10 @@ public sealed class Parser
             var row = new List<AstNode>();
             while (!IsAtEnd() && !PeekIs(TokenType.RightParen))
             {
-                row.Add(ParseExpression());
-                if (PeekIs(TokenType.Comma)) Advance();
+                var value = ParseExpression();
+                // Only an actual comma can start a new field in this row.
+                row.Add(TakeOperandComments(value));
+                if (!TryConsume(TokenType.Comma)) break;
             }
             Expect(TokenType.RightParen);
             valuesNode.Rows.Add(row);
@@ -1685,9 +1727,10 @@ public sealed class Parser
         return node;
     }
 
-    private bool IsJoinKeyword()
+    private bool IsJoinKeyword() => IsJoinKeyword(Peek());
+
+    private static bool IsJoinKeyword(Token t)
     {
-        var t = Peek();
         return t.IsKeyword("INNER") || t.IsKeyword("LEFT") || t.IsKeyword("RIGHT")
             || t.IsKeyword("FULL") || t.IsKeyword("CROSS") || t.IsKeyword("JOIN")
             || t.IsKeyword("OUTER") // removed for LEFT/RIGHT/FULL OUTER JOIN
@@ -1696,8 +1739,17 @@ public sealed class Parser
 
     private JoinNode ParseJoin()
     {
-        var parts = new System.Text.StringBuilder();
-        while (IsJoinKeyword()) { if (parts.Length > 0) parts.Append(' '); parts.Append(Advance().Value.ToLowerInvariant()); }
+        var parts = new StringBuilder();
+        var commentsInType = new List<string>();
+        while (IsJoinKeyword(PeekPastComments()))
+        {
+            if (parts.Length > 0) parts.Append(' ');
+            if (Peek().Type is TokenType.LineComment or TokenType.BlockComment)
+                commentsInType.AddRange(CollectStandaloneComments());
+            var word = Advance();
+            parts.Append(word.Value.ToLowerInvariant());
+            if (word.IsKeyword("JOIN") || word.IsKeyword("APPLY")) break;
+        }
         // Rule: remove OUTER only when it precedes JOIN (not APPLY)
         var jt = System.Text.RegularExpressions.Regex.Replace(parts.ToString(), @"\bouter\s+join\b", "join");
         jt = System.Text.RegularExpressions.Regex.Replace(jt, @"\s+", " ").Trim();
@@ -1707,7 +1759,9 @@ public sealed class Parser
         // It must not hide the ON that follows: looked at with a plain Peek, the join came out
         // condition-less and the rest of the statement fell apart.
         var trailing = TryTakeSameLineInlineComment();
-        var join = new JoinNode { JoinType = jt, Table = table, TrailingComment = trailing };
+        var typeComment = commentsInType.Count == 0 ? null
+            : string.Join(" ", commentsInType.Select(CommentText.BeforeCode));
+        var join = new JoinNode { JoinType = jt, TypeComment = typeComment, Table = table, TrailingComment = trailing };
         // CROSS JOIN and APPLY have no ON. A following ON belongs to an enclosing join.
         if (jt is "cross join" or "cross apply" or "outer apply") return join;
 
@@ -1825,10 +1879,11 @@ public sealed class Parser
         // as a SINGLE node, otherwise a condition list splits "not" off from its operand.
         if (Peek().IsKeyword("NOT"))
         {
-            var nxt = PeekAt(1);
+            var nxt = PeekPastComments(1);
             if (nxt.IsKeyword("EXISTS"))
             {
                 Advance(); // not
+                ParkComment();
                 Advance(); // exists
                 Expect(TokenType.LeftParen);
                 var openC = TryTakeSameLineInlineComment();
@@ -1847,10 +1902,19 @@ public sealed class Parser
         }
 
         var left = ParseAdditive();
-        var op = Peek();
+        var op = PeekPastComments();
         if (op.Type is TokenType.Equals or TokenType.NotEquals or TokenType.LessThan
             or TokenType.GreaterThan or TokenType.LessOrEqual or TokenType.GreaterOrEqual)
-        { Advance(); return new BinaryExprNode { Left = left, Op = op, Right = ParseAdditive() }; }
+        {
+            // Comparisons follow the arithmetic operator rule. A line comment
+            // moves above the statement, a block stays in front of the operator.
+            var line = TakeLineCommentFrom(left);
+            if (line != null) _pendingComments.Add(line);
+            var comment = TakeOperatorComments();
+            Advance();
+            return new BinaryExprNode { Left = left, Op = op, OpLeadingComment = comment, Right = ParseAdditive() };
+        }
+        op = Peek();
         if (op.IsKeyword("IS"))
         {
             Advance(); bool notNull = false;
@@ -1953,11 +2017,15 @@ public sealed class Parser
     /// <summary>Applies a trailing COLLATE clause to an expression: expr COLLATE Collation_Name.</summary>
     private AstNode ApplyCollate(AstNode expr)
     {
-        if (Peek().IsKeyword("COLLATE"))
+        if (PeekPastComments().IsKeyword("COLLATE"))
         {
-            var op = Advance();                 // COLLATE
-            var collation = Advance();           // collation name (identifier)
-            return new BinaryExprNode { Left = expr, Op = op, Right = new ColumnRefNode().Tap(c => c.Parts.Add(collation)) };
+            expr = TakeOperandComments(expr);
+            var op = Advance();
+            var comment = TakeInlineComments();
+            var collation = Advance();
+            AstNode right = new ColumnRefNode().Tap(c => c.Parts.Add(collation));
+            if (comment != null) right = new InlineCommentedNode { Before = comment + " ", Inner = right };
+            return new BinaryExprNode { Left = expr, Op = op, Right = right };
         }
         return expr;
     }
@@ -2065,7 +2133,7 @@ public sealed class Parser
 
         // Function call: identifier/keyword followed by (
         if (tok.Type is TokenType.Identifier or TokenType.Keyword)
-            if (PeekAt(1).Type == TokenType.LeftParen) return ParseFunctionCall();
+            if (PeekPastComments(1).Type == TokenType.LeftParen) return ParseFunctionCall();
 
         // Column reference / identifier chain
         if (tok.Type is TokenType.Identifier or TokenType.QuotedIdentifier or TokenType.Variable or TokenType.Keyword)
@@ -2076,7 +2144,7 @@ public sealed class Parser
             { ParkComment(); col.Parts.Add(Advance()); ParkComment(); col.Parts.Add(Advance()); }
             // Dotted / quoted function call: schema.fn(args), [db].[schema].[fn](args).
             // (A single-part name followed by '(' was already handled as a function above.)
-            if (PeekIs(TokenType.LeftParen) && tok.Type != TokenType.Variable)
+            if (PeekPastComments().Type == TokenType.LeftParen && tok.Type != TokenType.Variable)
             {
                 var fnName = string.Join("", col.Parts.Select(p => p.Value));
                 return ParseFunctionCallBody(fnName, isKeyword: false);
@@ -2138,6 +2206,7 @@ public sealed class Parser
     private FunctionCallNode ParseCastFunction()
     {
         var nameToken = Advance();
+        var nameSuffix = TakeCommentSuffix();
         Expect(TokenType.LeftParen);
         var args = new List<AstNode>();
         var argComments = new List<string?>();
@@ -2146,13 +2215,13 @@ public sealed class Parser
         if (isConvert)
         {
             args.Add(ParseDataType());
-            argComments.Add(TryTakeInlineBlockComment());
-            if (PeekIs(TokenType.Comma)) Advance();
+            argComments.Add(TakeInlineComments());
+            Expect(TokenType.Comma);
             while (!IsAtEnd() && !PeekIs(TokenType.RightParen))
             {
                 var a = ParseExpression();
                 args.Add(a);
-                argComments.Add(TakeLineCommentFrom(a) ?? TryTakeInlineBlockComment());
+                argComments.Add(TakeLineCommentFrom(a) ?? TakeInlineComments());
                 if (PeekIs(TokenType.Comma)) Advance(); else break;
             }
         }
@@ -2160,36 +2229,43 @@ public sealed class Parser
         {
             var value = ParseExpression();
             args.Add(value);
-            argComments.Add(TakeLineCommentFrom(value) ?? TryTakeInlineBlockComment());
-            if (Peek().IsKeyword("AS")) Advance();
+            var line = TakeLineCommentFrom(value);
+            argComments.Add(line != null ? CommentText.BeforeCode(line) : TakeInlineComments());
+            Expect(TokenType.Keyword, "AS");
             args.Add(ParseDataType());
             // "cast(x as decimal(18, 2) /* округление */)" — a comment before the closing paren
             // belongs to the type, not to whatever comes after the cast.
-            argComments.Add(TryTakeInlineBlockComment());
+            argComments.Add(TakeInlineComments());
         }
         Expect(TokenType.RightParen);
-        return new FunctionCallNode { Name = nameToken.Value, IsKeywordFunction = nameToken.Type == TokenType.Keyword }
+        return new FunctionCallNode { Name = nameToken.Value, NameCommentSuffix = nameSuffix,
+                                      IsKeywordFunction = nameToken.Type == TokenType.Keyword }
             .Tap(n => { n.Arguments.AddRange(args); n.ArgumentComments.AddRange(argComments); });
     }
 
     private AstNode ParseDataType()
     {
-        // Keep every token, INCLUDING the parens and length/precision, so the type renders
-        // as "varchar(10)" / "decimal(18, 2)" instead of losing its parens ("varchar10").
+        // A type, including its precision and scale, is a single argument.
         var raw = new RawTokensNode();
-        raw.Tokens.Add(Advance());                 // type name
-        if (PeekIs(TokenType.LeftParen))
+        var before = TakeInlineComments();
+        raw.Tokens.Add(Advance());
+        if (PeekPastComments().Type == TokenType.LeftParen)
         {
-            raw.Tokens.Add(Advance());             // (
+            while (Peek().Type is TokenType.LineComment or TokenType.BlockComment)
+                raw.Tokens.Add(InlineCommentToken(Advance()));
+            raw.Tokens.Add(Advance());
             while (!IsAtEnd() && !PeekIs(TokenType.RightParen))
             {
-                raw.Tokens.Add(Advance());
-                if (PeekIs(TokenType.Comma)) raw.Tokens.Add(Advance());
+                var t = Advance();
+                raw.Tokens.Add(t.Type == TokenType.LineComment ? InlineCommentToken(t) : t);
             }
-            if (PeekIs(TokenType.RightParen)) raw.Tokens.Add(Advance());   // )
+            raw.Tokens.Add(Expect(TokenType.RightParen));
         }
-        return raw;
+        return before == null ? raw : new InlineCommentedNode { Before = before + " ", Inner = raw };
     }
+
+    private static Token InlineCommentToken(Token t) =>
+        new Token(TokenType.BlockComment, CommentText.BeforeCode(t.Value), t.Line, t.Column) { IsInlineComment = true };
 
     /// <summary>
     /// Parses an IN value list. /* */ block comments are transparent and keep the list inline:
@@ -2433,11 +2509,12 @@ public sealed class Parser
 
     /// <summary>
     /// Parses a function call's '(' argument list ')' and optional OVER clause. The name may
-    /// be multi-part (e.g. schema.fn) and is supplied by the caller; the current token is '('.
+    /// be multi-part (e.g. schema.fn). Comments before '(' belong to the name.
     /// </summary>
     private FunctionCallNode ParseFunctionCallBody(string name, bool isKeyword)
     {
-        Advance(); // (
+        var nameSuffix = TakeCommentSuffix();
+        Expect(TokenType.LeftParen);
         // Optional set quantifier in aggregates: count(distinct x), sum(all y)
         string? setQuantifier = null;
         if (Peek().IsKeyword("DISTINCT")) { Advance(); setQuantifier = "distinct"; }
@@ -2478,8 +2555,17 @@ public sealed class Parser
         }
         // Window function: OVER clause may follow the closing paren
         AstNode? overClause = null;
-        if (Peek().IsKeyword("OVER")) { Advance(); overClause = ParseWindowSpec(); }
-        var fn = new FunctionCallNode { Name = name, IsKeywordFunction = isKeyword, OverClause = overClause,
+        string? beforeOver = null;
+        if (PeekPastComments().IsKeyword("OVER"))
+        {
+            var comments = CollectStandaloneComments();
+            Advance();
+            comments.AddRange(CollectStandaloneComments());
+            beforeOver = JoinTrailingComments(comments);
+            overClause = ParseWindowSpec();
+        }
+        var fn = new FunctionCallNode { Name = name, NameCommentSuffix = nameSuffix, BeforeOver = beforeOver,
+                                        IsKeywordFunction = isKeyword, OverClause = overClause,
                                         WithinGroup = withinGroup, SetQuantifier = setQuantifier };
         fn.Arguments.AddRange(args);
         fn.ArgumentComments.AddRange(argComments);
@@ -2735,6 +2821,10 @@ public sealed class Parser
         {
             // Comments standing on their own line(s) before a column belong above it.
             var leading = CollectStandaloneComments();
+            // Additional comments before a comma belong above the next column.
+            // Never let that separator become the next column's name.
+            if (columns.Count > 0 && leading.Count > 0 && TryConsume(TokenType.Comma))
+                leading.AddRange(CollectStandaloneComments());
             // Skip whitespace/newlines between column definitions
             while (!IsAtEnd() && _tokens[_pos].Type is TokenType.Whitespace or TokenType.Newline)
                 _pos++;
@@ -2920,9 +3010,22 @@ public sealed class Parser
             // A comment on a LATER line is standalone — it belongs to whatever follows, not to
             // this statement (otherwise "print 'x'" drags the next statement's comment into the
             // IF branch it sits in). A same-line comment stays with the statement.
-            if (raw.Tokens.Count > 0 && t.Type is TokenType.LineComment or TokenType.BlockComment
-                && PeekSameLine() == null)
-                break;
+            if (raw.Tokens.Count > 0 && t.Type is TokenType.LineComment or TokenType.BlockComment)
+            {
+                // In CREATE INDEX the token after ON or a dot is still a table
+                // name, even when a comment occupies the rest of the line.
+                var prev = raw.Tokens[^1];
+                // Match ON <name> ( or ON <schema> . even if an earlier
+                // comment split this raw statement. SET ... ON is unrelated.
+                if (prev.Type == TokenType.Dot || (prev.IsKeyword("ON")
+                    && PeekPastComments(1).Type is TokenType.LeftParen or TokenType.Dot))
+                {
+                    while (Peek().Type is TokenType.LineComment or TokenType.BlockComment)
+                        raw.Tokens.Add(InlineCommentToken(Advance()));
+                    continue;
+                }
+                if (PeekSameLine() == null) break;
+            }
             if (t.IsKeyword("CASE"))                        caseDepth++;
             else if (t.IsKeyword("END") && caseDepth > 0)    caseDepth--;
             else if (t.Type == TokenType.LeftParen)          parenDepth++;
@@ -3074,6 +3177,37 @@ public sealed class Parser
             else break;
         }
         return comments;
+    }
+
+    // Comments inside a construct followed by more code on the same line.
+    // Use the existing cmt-inline convention, but never let a delimiter in the
+    // comment swallow the following tokens.
+    private string? TakeInlineComments()
+    {
+        if (Peek().Type is not (TokenType.LineComment or TokenType.BlockComment)) return null;
+        return string.Join(" ", CollectStandaloneComments().Select(CommentText.BeforeCode));
+    }
+
+    private static string? JoinTrailingComments(List<string> comments) => comments.Count switch
+    {
+        0 => null,
+        1 => comments[0],
+        _ => string.Join(" ", comments.Select(CommentText.BeforeCode))
+    };
+
+    private string TakeCommentSuffix()
+    {
+        bool glued = _pos < _tokens.Count && _tokens[_pos].Type == TokenType.BlockComment;
+        var comment = TakeInlineComments();
+        return comment == null ? "" : (glued ? "" : " ") + comment;
+    }
+
+    // ParsePrimary may already have taken a line comment on the last operand.
+    private AstNode TakeOperandComments(AstNode left)
+    {
+        var line = TakeLineCommentFrom(left);
+        var suffix = (line == null ? "" : " " + CommentText.BeforeCode(line)) + TakeCommentSuffix();
+        return suffix.Length == 0 ? left : new InlineCommentedNode { Inner = left, After = suffix };
     }
 
     private Token PeekAt(int offset)

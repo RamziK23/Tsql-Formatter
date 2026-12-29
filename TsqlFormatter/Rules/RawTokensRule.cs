@@ -26,7 +26,9 @@ public sealed class RawTokensRule : IFormatterRule
 
         foreach (var t in meaningful)
         {
-            if (t.Type is TokenType.LineComment or TokenType.BlockComment)
+            // Keep the entire name together so the table after ON or a dot
+            // cannot be mistaken for an unqualified function.
+            if (!t.IsInlineComment && t.Type is TokenType.LineComment or TokenType.BlockComment)
             {
                 if (inline.Count > 0) { parts.Add(RuleHelpers.EmitRawTokens(inline, indent)); inline.Clear(); }
                 parts.Add(t.Value);

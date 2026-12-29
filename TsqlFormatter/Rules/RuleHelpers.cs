@@ -108,6 +108,7 @@ internal static class RuleHelpers
             .ToList();
 
         var sb = new System.Text.StringBuilder();
+        Token? previousCode = null;
         for (int i = 0; i < toks.Count; i++)
         {
             var t = toks[i];
@@ -118,7 +119,8 @@ internal static class RuleHelpers
             // a call: lowercasing it rewrote the table's name.
             bool isFunction = t.Type == TokenType.Identifier
                 && i + 1 < toks.Count && toks[i + 1].Type == TokenType.LeftParen
-                && !(i > 0 && (toks[i - 1].Type == TokenType.Dot || toks[i - 1].IsKeyword("ON")));
+                && previousCode?.Type != TokenType.Dot && previousCode?.IsKeyword("ON") != true;
+            if (t.Type is not (TokenType.LineComment or TokenType.BlockComment)) previousCode = t;
             string val = t.Type == TokenType.Keyword || isFunction ? t.Value.ToLowerInvariant() : t.Value;
             if (t.Type == TokenType.StringLiteral && IsSqlArgument(toks, i))
                 val = ReindentStringLiteral(val, indent);
@@ -129,7 +131,14 @@ internal static class RuleHelpers
                 bool noSpaceBefore = t.Type is TokenType.LeftParen or TokenType.RightParen
                                             or TokenType.Comma or TokenType.Dot
                                             or TokenType.Semicolon;
-                if (prev.Type == TokenType.Comma)                              sb.Append(' ');  // "a, b"
+                if (t.Type == TokenType.BlockComment)
+                {
+                    // A size comment written flush with its type stays flush.
+                    bool glued = prev.Type is TokenType.Identifier or TokenType.Keyword or TokenType.NumberLiteral
+                        && !prev.IsKeyword("ON") && prev.Line == t.Line && prev.Column + prev.Value.Length == t.Column;
+                    if (!glued) sb.Append(' ');
+                }
+                else if (prev.Type == TokenType.Comma)                         sb.Append(' ');  // "a, b"
                 else if (noSpaceBefore)                                        { }               // before ( ) , .
                 else if (prev.Type is TokenType.LeftParen or TokenType.Dot)    { }               // after ( or .
                 else                                                           sb.Append(' ');   // normal gap
@@ -554,6 +563,11 @@ internal static class RuleHelpers
             RawArgComment(i) is string c ? AppendTrailing("", c) : "";
         bool anyLineComment = fn.ArgumentComments.Any(c => c != null && c.StartsWith("--"));
 
+        // Preserve the case of qualified names and of the comment itself.
+        var fnName = (fn.IsKeywordFunction || !fn.Name.Contains('.'))
+            ? fn.Name.ToLowerInvariant() : fn.Name;
+        fnName += fn.NameCommentSuffix;
+
         bool isCast = !anyLineComment
                    && (fn.Name.Equals("CAST", StringComparison.OrdinalIgnoreCase)
                    || fn.Name.Equals("TRY_CAST", StringComparison.OrdinalIgnoreCase)
@@ -567,7 +581,8 @@ internal static class RuleHelpers
             if (isConvert)
             {
                 var argStrs = fn.Arguments.Select((a, i) => EmitExpr(a, engine, indent) + ArgComment(i)).ToList();
-                return $"{fn.Name.ToLowerInvariant()}({string.Join(", ", argStrs)})";
+                var gap = fn.Arguments.FirstOrDefault() is InlineCommentedNode { Before: not null } ? " " : "";
+                return $"{fnName}({gap}{string.Join(", ", argStrs)})";
             }
             else
             {
@@ -575,7 +590,7 @@ internal static class RuleHelpers
                 {
                     var expr     = EmitExpr(fn.Arguments[0], engine, indent) + ArgComment(0);
                     var dataType = EmitExpr(fn.Arguments[1], engine, indent) + ArgComment(1);
-                    return $"{fn.Name.ToLowerInvariant()}({expr} as {dataType})";
+                    return $"{fnName}({expr} as {dataType})";
                 }
             }
         }
@@ -583,12 +598,9 @@ internal static class RuleHelpers
         if (fn.Name.Equals("EXISTS", StringComparison.OrdinalIgnoreCase) && fn.Arguments.Count == 1)
             return $"{(fn.Negated ? "not " : "")}exists {EmitExpr(fn.Arguments[0], engine, indent)}";
 
-        // Lowercase keyword functions and unqualified (system) function names — e.g. exp(),
-        // newid(). A schema-qualified name (dbo.MyFunc) keeps its case.
-        var fnName = (fn.IsKeywordFunction || !fn.Name.Contains('.'))
-            ? fn.Name.ToLowerInvariant() : fn.Name;
         // WITHIN GROUP comes first, then OVER — the order T-SQL writes them in.
         var overStr = (fn.WithinGroup != null ? EmitOver(fn.WithinGroup, engine, indent, "within group") : "")
+                    + (fn.BeforeOver != null ? LineClosingCommentSuffix(fn.BeforeOver) : "")
                     + (fn.OverClause != null ? EmitOver(fn.OverClause, engine, indent) : "");
 
         // Decide whether to break arguments onto their own lines:
@@ -1075,7 +1087,10 @@ internal static class RuleHelpers
         foreach (var c in join.LeadingComments)
             sb.Append($"\n{tabs}\t{c}");
 
-        var joinLine = $"{join.JoinType.ToLowerInvariant()} {EmitTableRef(join.Table, engine, indent + 1)}";
+        var joinType = join.JoinType.ToLowerInvariant();
+        if (join.TypeComment != null)
+            joinType = joinType.Insert(joinType.LastIndexOf(' ') + 1, join.TypeComment + " ");
+        var joinLine = $"{joinType} {EmitTableRef(join.Table, engine, indent + 1)}";
         if (join.TrailingComment != null) joinLine = AppendTrailing(joinLine, join.TrailingComment);
         sb.Append($"\n{tabs}\t{joinLine}");
 

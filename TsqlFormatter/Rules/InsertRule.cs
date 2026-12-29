@@ -25,7 +25,9 @@ public sealed class InsertRule : IFormatterRule
         var sb   = new System.Text.StringBuilder();
 
         sb.Append(RuleHelpers.EmitCteHeader(ins, engine, indent));
-        sb.Append($"{tabs}insert into {RuleHelpers.EmitTableRef(ins.Table, engine, indent)}");
+        sb.Append($"{tabs}insert ");
+        if (ins.BeforeInto != null) sb.Append(ins.BeforeInto).Append(' ');
+        sb.Append($"into {RuleHelpers.EmitTableRef(ins.Table, engine, indent)}");
 
         // Column list: opening paren after a space (like create table), each column on its own
         // line (+1 tab), closing paren on its own line aligned with insert.
@@ -37,6 +39,8 @@ public sealed class InsertRule : IFormatterRule
             {
                 sb.Append($"{t1}{RuleHelpers.EmitExpr(ins.Columns[i], engine, indent + 1)}");
                 if (i < ins.Columns.Count - 1) sb.Append(",");
+                if (i < ins.ColumnComments.Count && ins.ColumnComments[i] is string comment)
+                    RuleHelpers.AppendTrailing(sb, comment);
                 sb.Append("\n");
             }
             sb.Append($"{tabs})");

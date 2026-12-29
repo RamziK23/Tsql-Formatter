@@ -22,6 +22,16 @@ public static class CommentText
         var text = comment.TrimStart('-').Trim();
         return text.Contains("*/") ? comment : $"/*{text}*/";
     }
+
+    /// <summary>Use when code must follow on this line. If a delimiter or a
+    /// leading minus cannot round-trip, let the caller preserve the original SQL.</summary>
+    public static string BeforeCode(string comment)
+    {
+        if (comment.StartsWith("--") && (comment.Contains("/*") || comment.Contains("*/")
+            || comment.StartsWith("---") || comment.TrimEnd().EndsWith("/")))
+            throw new ParseException("Cannot safely convert this line comment to a block comment.");
+        return AsInline(comment);
+    }
 }
 
 public abstract class AstNode
@@ -178,6 +188,8 @@ public sealed class SetOperationNode : AstNode
 public sealed class InsertNode : AstNode
 {
     public TableRefNode Table { get; init; } = null!;
+    public string? BeforeInto { get; init; }
+    public List<string?> ColumnComments { get; } = new();
     /// <summary>Explicit column list after INSERT INTO t (...), may be empty.</summary>
     public List<AstNode> Columns { get; } = new();
     /// <summary>Either ValuesNode or SelectStatementNode / SetOperationNode.</summary>
@@ -388,6 +400,8 @@ public sealed class PivotNode : AstNode
 public sealed class JoinNode : AstNode
 {
     public string JoinType { get; init; } = "INNER JOIN";
+    // Kept separate so keyword normalization never touches the comment.
+    public string? TypeComment { get; init; }
     public TableRefNode Table { get; init; } = null!;
     /// <summary>Joins in the right operand, before this join's ON.</summary>
     public List<JoinNode> NestedJoins { get; } = new();
@@ -521,6 +535,8 @@ public sealed class WindowSpecNode : AstNode
 public sealed class FunctionCallNode : AstNode
 {
     public string Name { get; init; } = string.Empty;
+    public string NameCommentSuffix { get; init; } = "";
+    public string? BeforeOver { get; init; }
     /// <summary>True when the function name was a SQL keyword (built-in). Emit lowercase.</summary>
     public bool IsKeywordFunction { get; init; }
     public List<AstNode> Arguments { get; } = new();
