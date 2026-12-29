@@ -79,7 +79,12 @@ public sealed class Parser
                     { goCount = cnt.Value; Advance(); }
                     // A GO before any statement is meaningless — drop it.
                     if (script.Statements.Count > 0)
-                        script.Statements.Add(new GoSeparatorNode { Count = goCount });
+                    {
+                        var go = new GoSeparatorNode { Count = goCount };
+                        while (TryTakeSameLineInlineComment() is string comment)
+                            go.TrailingComments.Add(comment);
+                        script.Statements.Add(go);
+                    }
                     continue;
                 }
                 break;
@@ -97,7 +102,7 @@ public sealed class Parser
             int beforeStmt = _pos;
             // A ';' before WITH is mandatory in T-SQL (the previous statement must be
             // terminated) — remember it so FormatScript can re-emit ";with ...".
-            bool nextIsWith = Peek().IsKeyword("WITH");
+            bool nextIsWith = hadSemicolon && PeekPastComments().IsKeyword("WITH");
             AstNode? stmt;
             try
             {
@@ -623,8 +628,15 @@ public sealed class Parser
             Expect(TokenType.LeftParen);
             var cteBody = ParseSelectOrSet(null);
             Expect(TokenType.RightParen);
-            ctes.Add(new CteDefinitionNode { Name = cteName, Body = cteBody });
-            if (!PeekIs(TokenType.Comma)) break;
+            var cte = new CteDefinitionNode { Name = cteName, Body = cteBody };
+            ctes.Add(cte);
+            if (!PeekIs(TokenType.Comma))
+            {
+                // Keep the main statement's comments after the CTE, so they
+                // cannot separate a leading semicolon from WITH.
+                cte.FollowingComments.AddRange(CollectStandaloneComments());
+                break;
+            }
             Advance();
         }
         // A CTE list can head an INSERT / UPDATE / DELETE just as well as a SELECT. Insisting on
@@ -977,9 +989,11 @@ public sealed class Parser
             var row = new List<AstNode>();
             while (!IsAtEnd() && !PeekIs(TokenType.RightParen))
             {
-                var value = ParseExpression();
-                // Only an actual comma can start a new field in this row.
-                row.Add(TakeOperandComments(value));
+                // Keep annotations after their comma, inside the row. Read
+                // back the inline form too, preserving the gap before the value.
+                var prefix = row.Count > 0 ? TakeInlineComments() : null;
+                var value = TakeOperandComments(ParseExpression());
+                row.Add(prefix == null ? value : new InlineCommentedNode { Before = prefix + " ", Inner = value });
                 if (!TryConsume(TokenType.Comma)) break;
             }
             Expect(TokenType.RightParen);
@@ -1081,6 +1095,7 @@ public sealed class Parser
     private List<AssignmentNode> ParseAssignmentList()
     {
         var assignments = new List<AssignmentNode>();
+        var leading = CollectStandaloneComments();
         while (true)
         {
             var target = ParsePrimary();
@@ -1094,15 +1109,17 @@ public sealed class Parser
             //   set a = 1 -- note
             //     , b = 2
             bool more = PeekPastComments().Type == TokenType.Comma;
+            var assignment = new AssignmentNode { Target = target, Value = value };
+            assignment.LeadingComments.AddRange(leading);
+            assignments.Add(assignment);
             if (more)
             {
-                // Anything else standing between the assignment and its comma is a standalone
-                // comment: park it above the statement rather than let the comma swallow it.
-                _pendingComments.AddRange(CollectStandaloneComments());
+                leading = CollectStandaloneComments();
                 Advance(); // ,
-                assignComment ??= TryTakeSameLineInlineComment();
+                if (leading.Count == 0) assignComment ??= TryTakeSameLineInlineComment();
+                leading.AddRange(CollectStandaloneComments());
             }
-            assignments.Add(new AssignmentNode { Target = target, Value = value, TrailingComment = assignComment });
+            assignment.TrailingComment = assignComment;
             if (!more) break;
         }
         return assignments;
@@ -1549,7 +1566,7 @@ public sealed class Parser
             ParseColumnDefs(jsonColumns);
         }
 
-        var systemTime = Peek().IsKeyword("FOR") && PeekAt(1).Value.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase)
+        var systemTime = Peek().IsKeyword("FOR") && PeekPastComments(1).Value.Equals("SYSTEM_TIME", StringComparison.OrdinalIgnoreCase)
             ? ParseSystemTime() : null;
         Token? alias = null;
         if (Peek().IsKeyword("AS")) { Advance(); alias = Advance(); }
@@ -1625,41 +1642,33 @@ public sealed class Parser
     private string ParseSystemTime()
     {
         Advance(); // FOR
-        Advance(); // SYSTEM_TIME
+        var head = "for " + TakePhraseWord("system_time") + " ";
         string Boundary()
         {
+            var prefix = TakeCommentPrefix();
             if (Peek().Type is not (TokenType.Variable or TokenType.StringLiteral))
                 throw new ParseException("Expected a time literal or variable.");
-            return Advance().Value;
+            return prefix + Advance().Value;
         }
 
-        string Range(string separator)
-        {
-            var start = Boundary();
-            if (!Peek().Value.Equals(separator, StringComparison.OrdinalIgnoreCase))
-                throw new ParseException("Missing temporal range separator.");
-            Advance();
-            return $"{start} {separator} {Boundary()}";
-        }
+        string Range(string separator) => $"{Boundary()} {TakePhraseWord(separator)} {Boundary()}";
 
-        switch (Advance().Value.ToUpperInvariant())
+        var mode = PeekPastComments().Value.ToLowerInvariant();
+        head += TakePhraseWord(mode);
+        switch (mode)
         {
-            case "ALL": return "all";
-            case "AS":
-                if (!Peek().Value.Equals("OF", StringComparison.OrdinalIgnoreCase))
-                    throw new ParseException("Expected AS OF.");
-                Advance();
-                return "as of " + Boundary();
-            case "FROM": return "from " + Range("to");
-            case "BETWEEN": return "between " + Range("and");
-            case "CONTAINED":
-                Expect(TokenType.Keyword, "IN");
+            case "all": return head;
+            case "as": return head + " " + TakePhraseWord("of") + " " + Boundary();
+            case "from": return head + " " + Range("to");
+            case "between": return head + " " + Range("and");
+            case "contained":
+                head += " " + TakePhraseWord("in");
                 Expect(TokenType.LeftParen);
                 var start = Boundary();
                 Expect(TokenType.Comma);
                 var end = Boundary();
                 Expect(TokenType.RightParen);
-                return $"contained in ({start}, {end})";
+                return $"{head} ({start}, {end})";
             default: throw new ParseException("Unknown FOR SYSTEM_TIME clause.");
         }
     }
@@ -1873,6 +1882,13 @@ public sealed class Parser
                                   Escape = escape, BeforeEscape = comment };
     }
 
+    private BetweenExprNode ParseBetween(AstNode left, bool negated)
+    {
+        var low = TakeOperandComments(ParseAdditive());
+        Expect(TokenType.Keyword, "AND");
+        return new BetweenExprNode { Left = left, Low = low, High = ParseAdditive(), Negated = negated };
+    }
+
     private AstNode ParseComparison()
     {
         // Prefix boolean NOT: "not exists (...)" and "not (condition group)" must each parse
@@ -1914,36 +1930,36 @@ public sealed class Parser
             Advance();
             return new BinaryExprNode { Left = left, Op = op, OpLeadingComment = comment, Right = ParseAdditive() };
         }
+        if (op.IsKeyword("IS") && (PeekPastComments(1).IsKeyword("DISTINCT")
+            || (PeekPastComments(1).IsKeyword("NOT") && PeekPastComments(2).IsKeyword("DISTINCT"))))
+        {
+            left = TakeOperandComments(left);
+            Advance(); // IS
+            var words = "is ";
+            if (PeekPastComments().IsKeyword("NOT")) words += TakePhraseWord("not") + " ";
+            words += TakePhraseWord("distinct") + " " + TakePhraseWord("from");
+            var comparison = new Token(TokenType.Keyword, words);
+            return new BinaryExprNode { Left = left, Op = comparison, Right = ParseAdditive() };
+        }
         op = Peek();
         if (op.IsKeyword("IS"))
         {
             Advance(); bool notNull = false;
             if (Peek().IsKeyword("NOT")) { notNull = true; Advance(); }
-            if (Peek().IsKeyword("DISTINCT"))
-            {
-                Advance();
-                Expect(TokenType.Keyword, "FROM");
-                var comparison = new Token(TokenType.Keyword, notNull ? "is not distinct from" : "is distinct from");
-                return new BinaryExprNode { Left = left, Op = comparison, Right = ParseAdditive() };
-            }
             Expect(TokenType.Keyword, "NULL");
             return new IsNullExprNode { Left = left, IsNotNull = notNull };
         }
         if (op.IsKeyword("NOT"))
         {
             var next = PeekAt(1);
-            if (next.IsKeyword("IN"))   { Advance(); Advance(); Expect(TokenType.LeftParen);
-                if (PeekPastComments().IsKeyword("SELECT")) { var openC = TryTakeSameLineInlineComment(); var sub = ParseSelectOrSet(null); Expect(TokenType.RightParen); return new InExprNode { Left = left, Negated = true, SubQuery = new SubQueryNode { Select = sub, OpenComment = openC } }; }
-                var v = ParseInList(); Expect(TokenType.RightParen); return new InExprNode { Left = left, Negated = true }.Tap(n => n.Values.AddRange(v)); }
+            if (next.IsKeyword("IN")) { Advance(); return ParseIn(left, true); }
             // The NOT belongs to the operator — losing it inverts the condition.
             if (next.IsKeyword("LIKE")) { Advance(); Advance(); return ParseLike(left, true); }
-            if (next.IsKeyword("BETWEEN")) { Advance(); Advance(); var lo = ParseAdditive(); Expect(TokenType.Keyword, "AND"); var hi = ParseAdditive(); return new BetweenExprNode { Left = left, Low = lo, High = hi, Negated = true }; }
+            if (next.IsKeyword("BETWEEN")) { Advance(); Advance(); return ParseBetween(left, true); }
         }
-        if (op.IsKeyword("IN"))     { Advance(); Expect(TokenType.LeftParen);
-            if (PeekPastComments().IsKeyword("SELECT")) { var openC = TryTakeSameLineInlineComment(); var sub = ParseSelectOrSet(null); Expect(TokenType.RightParen); return new InExprNode { Left = left, SubQuery = new SubQueryNode { Select = sub, OpenComment = openC } }; }
-            var v = ParseInList(); Expect(TokenType.RightParen); return new InExprNode { Left = left }.Tap(n => n.Values.AddRange(v)); }
+        if (op.IsKeyword("IN")) return ParseIn(left, false);
         if (op.IsKeyword("LIKE"))   { Advance(); return ParseLike(left, false); }
-        if (op.IsKeyword("BETWEEN")){ Advance(); var lo = ParseAdditive(); Expect(TokenType.Keyword, "AND"); var hi = ParseAdditive(); return new BetweenExprNode { Left = left, Low = lo, High = hi }; }
+        if (op.IsKeyword("BETWEEN")) { Advance(); return ParseBetween(left, false); }
         return left;
     }
 
@@ -2020,7 +2036,7 @@ public sealed class Parser
         if (PeekPastComments().IsKeyword("COLLATE"))
         {
             expr = TakeOperandComments(expr);
-            var op = Advance();
+            var op = Lowered(Advance());
             var comment = TakeInlineComments();
             var collation = Advance();
             AstNode right = new ColumnRefNode().Tap(c => c.Parts.Add(collation));
@@ -2270,12 +2286,23 @@ public sealed class Parser
     /// <summary>
     /// Parses an IN value list. /* */ block comments are transparent and keep the list inline:
     /// a comment written BEFORE a value stays in front of that value ("in (/*11,*/54, …)"), one
-    /// written right after a value stays glued to it. A -- line comment attaches to the preceding
-    /// value as a CommentedValueNode, which breaks the list onto separate lines (rule 2.3.2).
+    /// written right after a value stays glued to it. A trailing -- comment belongs to the
+    /// preceding value. An own-line comment occupies a gap and never counts as a value.
     /// </summary>
-    private List<AstNode> ParseInList()
+    private InExprNode ParseIn(AstNode left, bool negated)
     {
-        var list = new List<AstNode>();
+        Advance(); // IN
+        Expect(TokenType.LeftParen);
+        if (PeekPastComments().IsKeyword("SELECT"))
+        {
+            var open = TryTakeSameLineInlineComment();
+            var sub = ParseSelectOrSet(null);
+            Expect(TokenType.RightParen);
+            return new InExprNode { Left = left, Negated = negated,
+                SubQuery = new SubQueryNode { Select = sub, OpenComment = open } };
+        }
+        var node = new InExprNode { Left = left, Negated = negated };
+        var list = node.Values;
         bool needsComma = false;
         string? pendingLead = null;   // /* */ comment(s) seen before the next value
         while (!IsAtEnd())
@@ -2302,8 +2329,20 @@ public sealed class Parser
                 pendingLead = (pendingLead ?? "") + _tokens[_pos++].Value;
                 continue;
             }
-            // A -- line comment between values attaches to the preceding value (breaks the list).
-            if (t == TokenType.LineComment) { PromoteLastToCommented(list, _tokens[_pos++].Value); continue; }
+            if (t == TokenType.LineComment)
+            {
+                bool ownLine = list.Count == 0 || CountNewlinesBackFromCurrent() > 0
+                    || list[^1] is CommentedValueNode;
+                var comment = _tokens[_pos++].Value;
+                if (ownLine)
+                {
+                    if (!node.StandaloneComments.TryGetValue(list.Count, out var lines))
+                        node.StandaloneComments[list.Count] = lines = new List<string>();
+                    lines.Add(comment);
+                }
+                else list[^1] = new CommentedValueNode { Value = list[^1], TrailingComment = comment };
+                continue;
+            }
 
             // Only a real comma starts another item. Never turn an unsupported
             // continuation of an expression into an extra value.
@@ -2341,7 +2380,8 @@ public sealed class Parser
             if (list.Count > 0) GlueInListBlockComment(list, pendingLead);
             else                list.Add(new InValueGroupNode { LeadingBlockComment = pendingLead });
         }
-        return list;
+        Expect(TokenType.RightParen);
+        return node;
     }
 
     /// <summary>
@@ -2432,15 +2472,6 @@ public sealed class Parser
         return null;
     }
 
-    /// <summary>Attaches a -- line comment to the last IN value, wrapping it in a CommentedValueNode.</summary>
-    private static void PromoteLastToCommented(List<AstNode> list, string lineComment)
-    {
-        if (list.Count == 0) return;
-        list[^1] = list[^1] is CommentedValueNode cv
-            ? new CommentedValueNode { Value = cv.Value, TrailingComment = (cv.TrailingComment ?? "") + " " + lineComment }
-            : new CommentedValueNode { Value = list[^1], TrailingComment = lineComment };
-    }
-
     private CaseExprNode ParseCase()
     {
         Expect(TokenType.Keyword, "CASE");
@@ -2449,7 +2480,14 @@ public sealed class Parser
         // unformatted.
         var headerComment = TryTakeSameLineInlineComment();
         AstNode? inputExpr = null;
-        if (!PeekPastComments().IsKeyword("WHEN")) inputExpr = ParsePrimary();
+        if (!PeekPastComments().IsKeyword("WHEN"))
+        {
+            inputExpr = ParsePrimary();
+            var afterInput = TakeLineCommentFrom(inputExpr) ?? TryTakeSameLineInlineComment();
+            if (headerComment != null)
+                inputExpr = new InlineCommentedNode { Before = CommentText.BeforeCode(headerComment) + " ", Inner = inputExpr };
+            headerComment = afterInput;
+        }
         var whens = new List<WhenClauseNode>();
         AstNode? elseExpr = null; string? elseComment = null;
         var tailComments = new List<string>();
@@ -2583,7 +2621,7 @@ public sealed class Parser
         var expr = ParseExpression();
         while (Peek().IsKeyword("AND") || Peek().IsKeyword("OR"))
         {
-            var op = Advance();
+            var op = Lowered(Advance());
             expr = new BinaryExprNode { Left = expr, Op = op, Right = ParseExpression() };
         }
         return expr;
@@ -3194,6 +3232,20 @@ public sealed class Parser
         1 => comments[0],
         _ => string.Join(" ", comments.Select(CommentText.BeforeCode))
     };
+
+    private string TakeCommentPrefix() =>
+        TakeInlineComments() is string comment ? comment + " " : "";
+
+    // A word in a compound keyword may have its own comment. Normalize
+    // just the keyword, never the text inside its comment.
+    private string TakePhraseWord(string word)
+    {
+        var prefix = TakeCommentPrefix();
+        if (!Peek().Value.Equals(word, StringComparison.OrdinalIgnoreCase))
+            throw new ParseException($"Expected {word}.");
+        Advance();
+        return prefix + word;
+    }
 
     private string TakeCommentSuffix()
     {

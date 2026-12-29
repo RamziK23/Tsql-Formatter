@@ -137,16 +137,7 @@ public sealed class MergeRule : IFormatterRule
                 // "set" opens the list on a line of its own; each assignment one tab in, the
                 // comma before its comment.
                 sb.Append($"\n{tabs}set");
-                for (int i = 0; i < w.Assignments.Count; i++)
-                {
-                    var a      = w.Assignments[i];
-                    var target = RuleHelpers.EmitExpr(a.Target, engine, indent + 1);
-                    var value  = RuleHelpers.EmitExpr(a.Value,  engine, indent + 1);
-                    var line   = $"{t1}{target} = {value}";
-                    if (i < w.Assignments.Count - 1) line += ",";
-                    if (a.TrailingComment != null) line = RuleHelpers.AppendTrailing(line, a.TrailingComment);
-                    sb.Append($"\n{line}");
-                }
+                RuleHelpers.AppendAssignments(sb, w.Assignments, engine, indent + 1);
                 break;
 
             case "insert":

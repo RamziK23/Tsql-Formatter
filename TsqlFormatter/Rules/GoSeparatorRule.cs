@@ -11,7 +11,10 @@ public sealed class GoSeparatorRule : IFormatterRule
     public string Format(AstNode node, FormatterEngine engine, int indent)
     {
         var go = (GoSeparatorNode)node;
-        return go.Count != null ? $"GO {go.Count}" : "GO";
+        var line = go.Count != null ? $"GO {go.Count}" : "GO";
+        foreach (var comment in go.TrailingComments)
+            line = RuleHelpers.AppendTrailing(line, comment);
+        return line;
     }
 }
 

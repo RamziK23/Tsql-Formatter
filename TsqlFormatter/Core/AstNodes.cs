@@ -19,16 +19,17 @@ public static class CommentText
     public static string AsInline(string comment)
     {
         if (comment.StartsWith("/*")) return comment;
-        var text = comment.TrimStart('-').Trim();
+        // Only the first two dashes are syntax. The third in ---10 is a minus.
+        var text = (comment.StartsWith("--") ? comment[2..] : comment).Trim();
         return text.Contains("*/") ? comment : $"/*{text}*/";
     }
 
-    /// <summary>Use when code must follow on this line. If a delimiter or a
-    /// leading minus cannot round-trip, let the caller preserve the original SQL.</summary>
+    /// <summary>Use when code must follow on this line. If a delimiter cannot
+    /// round-trip, let the caller preserve the original SQL.</summary>
     public static string BeforeCode(string comment)
     {
         if (comment.StartsWith("--") && (comment.Contains("/*") || comment.Contains("*/")
-            || comment.StartsWith("---") || comment.TrimEnd().EndsWith("/")))
+            || comment.TrimEnd().EndsWith("/")))
             throw new ParseException("Cannot safely convert this line comment to a block comment.");
         return AsInline(comment);
     }
@@ -231,6 +232,7 @@ public sealed class UpdateNode : AstNode
 
 public sealed class AssignmentNode : AstNode
 {
+    public List<string> LeadingComments { get; } = new();
     public AstNode Target { get; init; } = null!;   // column ref
     public AstNode Value  { get; init; } = null!;
     /// <summary>Comment written after this assignment; the comma is emitted before it.</summary>
@@ -346,6 +348,7 @@ public sealed class JoinedTableGroup
 public sealed class TableRefNode : AstNode
 {
     public JoinedTableGroup? Group { get; init; }
+    /// <summary>The full FOR SYSTEM_TIME clause, excluding the table alias.</summary>
     public string? SystemTime { get; init; }
     public List<Token> Name { get; } = new();
     public Token? Alias { get; init; }
@@ -470,9 +473,11 @@ public sealed class InExprNode : AstNode
     public List<AstNode> Values { get; } = new();
     /// <summary>Set when the IN list is a subquery: x in (select ...).</summary>
     public SubQueryNode? SubQuery { get; init; }
-    /// <summary>True when a -- comment forces the list onto separate lines. A /* */ block
-    /// comment is transparent and keeps the list inline, so it does not count here.</summary>
-    public bool HasComments => Values.Any(v =>
+    /// <summary>Comments on their own lines, indexed by the number of active
+    /// values before them. The last slot is just before the closing parenthesis.</summary>
+    public Dictionary<int, List<string>> StandaloneComments { get; } = new();
+    /// <summary>True when comments force the list onto separate lines.</summary>
+    public bool HasComments => StandaloneComments.Count > 0 || Values.Any(v =>
         v is CommentedValueNode ||
         (v is InValueGroupNode g && g.TrailingLineComment != null));
 }
@@ -627,6 +632,7 @@ public sealed class SemicolonNode : AstNode
 
 public sealed class GoSeparatorNode : AstNode
 {
+    public List<string> TrailingComments { get; } = new();
     /// <summary>Optional repeat count on the same line: "GO 5" runs the batch 5 times.
     /// Must be preserved, or the batch silently stops repeating.</summary>
     public string? Count { get; set; }
@@ -805,6 +811,7 @@ public sealed class RawTokensNode : AstNode
 
 public sealed class CteDefinitionNode : AstNode
 {
+    public List<string> FollowingComments { get; } = new();
     public Token Name { get; init; } = null!;
     /// <summary>SelectStatementNode or SetOperationNode.</summary>
     public AstNode Body { get; init; } = null!;

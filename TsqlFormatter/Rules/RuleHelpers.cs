@@ -376,8 +376,9 @@ internal static class RuleHelpers
 
     private static string JoinBinary(BinaryExprNode b, string left, string right)
     {
-        // Keyword operators (e.g. COLLATE) are lowercased like other keywords.
-        var op = b.Op.Type == TokenType.Keyword ? b.Op.Value.ToLowerInvariant() : b.Op.Value;
+        // The parser normalizes keyword operators word by word. Their
+        // intervening comments must keep the original spelling.
+        var op = b.Op.Value;
         // A /* */ comment written in place of the space before the operator stays there.
         var cmt = b.OpLeadingComment != null ? $"{b.OpLeadingComment} " : "";
         return $"{left} {cmt}{op} {right}";
@@ -401,10 +402,9 @@ internal static class RuleHelpers
         }
 
         // Commented IN list — comma before comment, each value/group on its own line
-        var inLines = i.Values.Select((v, idx) =>
+        string ValueLine(AstNode v, int idx)
         {
-            bool isLast = idx == i.Values.Count - 1;
-            string comma = isLast ? "" : ",";
+            string comma = idx == i.Values.Count - 1 ? "" : ",";
 
             if (v is CommentedValueNode cv)
                 return AppendTrailing($"{Tabs(indent + 1)}{EmitExpr(cv.Value, engine, indent)}{comma}",
@@ -420,7 +420,15 @@ internal static class RuleHelpers
             }
 
             return $"{Tabs(indent + 1)}{EmitExpr(v, engine, indent)}{comma}";
-        });
+        }
+
+        var inLines = new List<string>();
+        for (int idx = 0; idx <= i.Values.Count; idx++)
+        {
+            if (i.StandaloneComments.TryGetValue(idx, out var comments))
+                foreach (var comment in comments) inLines.Add(Tabs(indent + 1) + comment);
+            if (idx < i.Values.Count) inLines.Add(ValueLine(i.Values[idx], idx));
+        }
         return $"{left} {not} (\n{string.Join("\n", inLines)}\n{Tabs(indent)})";
     }
 
@@ -507,6 +515,22 @@ internal static class RuleHelpers
 
     private static string EmitIsNull(IsNullExprNode isn, FormatterEngine engine, int indent)
         => $"{EmitExpr(isn.Left, engine, indent)} is{(isn.IsNotNull ? " not" : "")} null";
+
+    // UPDATE and MERGE share the SET list, including disabled assignments.
+    public static void AppendAssignments(StringBuilder sb, List<AssignmentNode> assignments,
+                                         FormatterEngine engine, int indent)
+    {
+        var prefix = "\n" + Tabs(indent);
+        for (int i = 0; i < assignments.Count; i++)
+        {
+            var a = assignments[i];
+            foreach (var comment in a.LeadingComments) sb.Append(prefix).Append(comment);
+            sb.Append(prefix).Append(EmitExpr(a.Target, engine, indent)).Append(" = ")
+                .Append(EmitExpr(a.Value, engine, indent));
+            if (i < assignments.Count - 1) sb.Append(',');
+            if (a.TrailingComment != null) AppendTrailing(sb, a.TrailingComment);
+        }
+    }
 
     public static void AppendRowComments(StringBuilder sb, ValuesNode values, int row, string prefix)
     {
@@ -833,7 +857,7 @@ internal static class RuleHelpers
         // like a CREATE TABLE body; the alias follows the closing paren.
         if (t.JsonColumns != null)
             nameStr += $" with (\n{EmitColumnDefs(t.JsonColumns, indent)}{Tabs(indent)})";
-        if (t.SystemTime != null) nameStr += " for system_time " + t.SystemTime;
+        if (t.SystemTime != null) nameStr += " " + t.SystemTime;
         var withAlias = t.Alias != null ? $"{nameStr} as {t.Alias.Value}" : nameStr;
         // The column list a derived table declares after its alias stays on that line.
         if (withColumnAliases && t.ColumnAliases.Count > 0)
@@ -1039,6 +1063,7 @@ internal static class RuleHelpers
             sb.Append(engine.Format(cte.Body, indent + 1));
             sb.Append($"\n{tabs})");
             if (i < node.CteDefinitions.Count - 1) sb.Append($",\n{tabs}");
+            foreach (var comment in cte.FollowingComments) sb.Append($"\n{tabs}{comment}");
         }
         sb.Append("\n");
         return sb.ToString();

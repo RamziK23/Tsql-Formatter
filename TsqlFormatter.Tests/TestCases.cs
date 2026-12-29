@@ -12,6 +12,151 @@ public static class TestCases
     public static List<TestCase> All() => new List<TestCase>
     {
         new TestCase {
+            Rule = "comment-placement", Name = "negative annotation converted to a block",
+            Input    = "select * from a inner join ---10\n b on a.id=b.id",
+            Expected = "select\n\t*\nfrom a\n\tinner join /*-10*/ b\n\t\ton a.id = b.id",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "comment between CTE and SELECT",
+            Input    = "select 1\n;with c as (select 2 as x)\n--отчёт\nselect x from c",
+            Expected = "select\n\t1\n;with c as (\n\tselect\n\t\t2 as x\n)\n--отчёт\nselect\n\tx\nfrom c",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "disabled last IN value after a trailing note",
+            Input    = "select * from t where x in (1 -- один\n--2\n)",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx in (\n\t\t1\t\t-- один\n\t\t--2\n\t)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "disabled assignment stays inside SET",
+            Input    = "update t set x=1, --цена\n--y=2,\nz=3 where id=1",
+            Expected = "update t\nset\n\tx = 1,\t\t--цена\n\t--y=2,\n\tz = 3\nwhere\n\tid = 1",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "VALUES annotations after commas",
+            Input    = "insert into t values(1, --x\n2, --y\n3)",
+            Expected = "insert into t\nvalues\n\t(1, /*x*/ 2, /*y*/ 3)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "BETWEEN labels on both boundaries",
+            Input    = "select * from t where a between 1 --от\nand 10 --до",
+            Expected = "select\n\t*\nfrom t\nwhere\n\ta between 1 /*от*/ and 10\t\t--до",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "simple CASE comment before its input",
+            Input    = "select case /*этап*/ status when 1 then 'a' else 'b' end from t",
+            Expected = "select\n\tcase /*этап*/ status\n\t\twhen 1\n\t\tthen 'a'\n\t\telse 'b'\n\tend\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "GO keeps its own comment",
+            Input    = "select 1\nGO --конец\nselect 2",
+            Expected = "select\n\t1\n\nGO\t\t--конец\n\nselect\n\t2",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "block before comparison in ON",
+            Input    = "select * from a left join b on b.id /*код*/ = a.id where a.x=1",
+            Expected = "select\n\t*\nfrom a\n\tleft join b\n\t\ton b.id /*код*/ = a.id\nwhere\n\ta.x = 1",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "disabled IN item after a comma and trailing note",
+            Input    = "select a from t where id in (1, -- первичный\n--2,\n3)",
+            Expected = "select\n\ta\nfrom t\nwhere\n\tid in (\n\t\t1,\t\t-- первичный\n\t\t--2,\n\t\t3\n\t)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "comment before DISTINCT",
+            Input    = "select * from t where x is not /*NULL*/ distinct from y and z=1",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx is not /*NULL*/ distinct from y\n\tand z = 1",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "comment before temporal AS OF",
+            Input    = "select * from t for system_time /*срез*/ as of @d as s where s.k=1",
+            Expected = "select\n\t*\nfrom t for system_time /*срез*/ as of @d as s\nwhere\n\ts.k = 1",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "preserve dashes between join keywords",
+            Input    = "select * from a left ---100\njoin b on a.id=b.id",
+            Expected = "select\n\t*\nfrom a\n\tleft /*-100*/ join b\n\t\ton a.id = b.id",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "CTE before commented UPDATE",
+            Input    = "select 1\n;with c as (select 1 as x)\n--change\nupdate c set x=2",
+            Expected = "select\n\t1\n;with c as (\n\tselect\n\t\t1 as x\n)\n--change\nupdate c\nset\n\tx = 2",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "NOT IN leading middle and final disabled items",
+            Input    = "select a from t where id not in (\n--1,\n2,\n--3,\n--4,\n5\n--6\n)",
+            Expected = "select\n\ta\nfrom t\nwhere\n\tid not in (\n\t\t--1,\n\t\t2,\n\t\t--3,\n\t\t--4,\n\t\t5\n\t\t--6\n\t)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "inline IN note immediately before comma and disabled value",
+            Input    = "select * from t where x in (1 --one\n,\n--2,\n3)",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tx in (\n\t\t1,\t\t--one\n\t\t--2,\n\t\t3\n\t)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "disabled assignment before first and between active assignments",
+            Input    = "update t set\n--x=1,\ny=2,\n--z=3,\nv=4",
+            Expected = "update t\nset\n\t--x=1,\n\ty = 2,\n\t--z=3,\n\tv = 4",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "comments inside a derived VALUES row",
+            Input    = "select * from (values (1, --Code\nabs(-2)), (3, 4)) as v(a,b)",
+            Expected = "select\n\t*\nfrom (\n\tvalues\n\t\t(1, /*Code*/ abs(-2)),\n\t\t(3, 4)\n) as v(a, b)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "NOT BETWEEN with a comment on the lower boundary",
+            Input    = "select id from t where id not between @lo /*Min*/ and @hi and y=1",
+            Expected = "select\n\tid\nfrom t\nwhere\n\tid not between @lo /*Min*/ and @hi\n\tand y = 1",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "GO count precedes its comment",
+            Input    = "select 1\nGO 5 --repeat\nselect 2",
+            Expected = "select\n\t1\n\nGO 5\t\t--repeat\n\nselect\n\t2",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "DISTINCT FROM preserves case of internal comments",
+            Input    = "select * from t where a is /*Mode*/ distinct --Check\nfrom b",
+            Expected = "select\n\t*\nfrom t\nwhere\n\ta is /*Mode*/ distinct /*Check*/ from b",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "AS OF with line comment and implicit alias",
+            Input    = "select s.id from dbo.History for system_time as --At\nof @point s",
+            Expected = "select\n\ts.id\nfrom dbo.History for system_time as /*At*/ of @point as s",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "keep VALUES unchanged when a comment cannot go inline",
+            Input    = "insert into t values(1, -- */\n2)",
+            Expected = "insert into t values(1, -- */\n2)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "block comment stays on GO",
+            Input    = "select 1\nGO /*end*/\nselect 2",
+            Expected = "select\n\t1\n\nGO /*end*/\n\nselect\n\t2",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "disabled assignment remains inside MERGE",
+            Input    = "merge t using s on t.id=s.id when matched then update set a=1, --test\n--b=2,\nc=3;",
+            Expected = "merge t\nusing s\n\ton t.id = s.id\nwhen matched\nthen update\nset\n\ta = 1,\t\t--test\n\t--b=2,\n\tc = 3;",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "simple CASE comments on both sides of input",
+            Input    = "select case /*a*/ status --b\nwhen 1 then 2 end from t",
+            Expected = "select\n\tcase /*a*/ status\t\t--b\n\t\twhen 1\n\t\tthen 2\n\tend\nfrom t",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "temporal range keeps its own comment and alias",
+            Input    = "select * from t for system_time between @a /*Start*/ and @b as x",
+            Expected = "select\n\t*\nfrom t for system_time between @a /*Start*/ and @b as x",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "multiple annotated VALUES rows",
+            Input    = "insert into t values(1, --x\n2, --y\n3), (4, --r\n5,6)",
+            Expected = "insert into t\nvalues\n\t(1, /*x*/ 2, /*y*/ 3),\n\t(4, /*r*/ 5, 6)",
+        },
+        new TestCase {
+            Rule = "comment-placement", Name = "disabled items after notes and expressions",
+            Input    = "select * from t where id in (1, --one\n--2,\n3 --three\n--4\n)",
+            Expected = "select\n\t*\nfrom t\nwhere\n\tid in (\n\t\t1,\t\t--one\n\t\t--2,\n\t\t3\t\t--three\n\t\t--4\n\t)",
+        },
+        new TestCase {
             Rule = "comment-structure", Name = "type length is not a CONVERT argument",
             Input    = "select convert(varchar/*длина*/(10), 0) as s",
             Expected = "select\n\tconvert(varchar/*длина*/(10), 0) as s",

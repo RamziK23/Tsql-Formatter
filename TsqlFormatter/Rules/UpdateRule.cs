@@ -33,17 +33,7 @@ public sealed class UpdateRule : IFormatterRule
         foreach (var c in upd.PreSetComments) sb.Append($"\n{tabs}{c}");
         sb.Append($"\n{tabs}set");
 
-        for (int i = 0; i < upd.Assignments.Count; i++)
-        {
-            var a      = upd.Assignments[i];
-            var target = RuleHelpers.EmitExpr(a.Target, engine, indent + 1);
-            var value  = RuleHelpers.EmitExpr(a.Value,  engine, indent + 1);
-            sb.Append($"\n{tabs}\t{target} = {value}");
-            // The comma closes the assignment BEFORE its comment — inside the comment it would be
-            // commented out, leaving two assignments with no separator between them.
-            if (i < upd.Assignments.Count - 1) sb.Append(",");
-            if (a.TrailingComment != null) RuleHelpers.AppendTrailing(sb, a.TrailingComment);
-        }
+        RuleHelpers.AppendAssignments(sb, upd.Assignments, engine, indent + 1);
 
         // FROM / JOINs
         foreach (var c in upd.PreFromComments)
